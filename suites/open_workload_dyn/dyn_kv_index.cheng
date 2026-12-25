@@ -1,0 +1,225 @@
+# Open workload dynamic benchmark 2: dynamic open-addressing KV index with growth & rehash.
+import std/seqs
+
+@importc("write")
+fn owWriteFd(fd: int32, buf: var uint8[32], n: int64): int64
+
+fn owWriteChecksum(chk: uint64) =
+    var out: uint8[32]
+    out[0] = uint8(67)
+    out[1] = uint8(72)
+    out[2] = uint8(69)
+    out[3] = uint8(67)
+    out[4] = uint8(75)
+    out[5] = uint8(83)
+    out[6] = uint8(85)
+    out[7] = uint8(77)
+    out[8] = uint8(61)
+    for i in 0..<16:
+        let shift: uint64 = uint64((15 - i) * 4)
+        let nib: int32 = int32((chk >> shift) & uint64(15))
+        if nib < 10:
+            out[9 + i] = uint8(48 + nib)
+        else:
+            out[9 + i] = uint8(87 + nib)
+    out[25] = uint8(10)
+    let _w: int64 = owWriteFd(1, out, int64(26))
+
+fn lcgNext(s: var uint32): uint32 =
+    s = s * uint32(1664525) + uint32(1013904223)
+    return s
+
+fn fnvMix(h: uint64, v: uint64): uint64 =
+    return (h ^ v) * uint64(1099511628211)
+
+// @region_bounded
+fn initKeys(pool: var uint8[], count: int32) =
+    reserve(pool, count * 16)
+    var rng: uint32 = uint32(0xCAFEBABE)
+    // @delta_live_zero
+    for k in 0..<count:
+        add(pool, uint8(107))
+        add(pool, uint8(101))
+        add(pool, uint8(121))
+        add(pool, uint8(95))
+        var digits: uint8[6]
+        var v: uint32 = uint32(k)
+        for d in 0..<6:
+            let q: uint32 = v / uint32(10)
+            digits[5 - d] = uint8(uint32(48) + (v - q * uint32(10)))
+            v = q
+        for d in 0..<6:
+            add(pool, digits[d])
+        let r: uint32 = lcgNext(rng)
+        for j in 0..<6:
+            add(pool, uint8(uint32(97) + ((r >> uint32(j * 4)) & uint32(15))))
+
+fn hashKey(pool: uint8[], kid: int32): uint64 =
+    let base: int32 = kid * 16
+    var h: uint64 = uint64(14695981039346656037)
+    for j in 0..<16:
+        h = (h ^ uint64(pool[base + j])) * uint64(1099511628211)
+    return h
+
+fn keysEq(pool: uint8[], a: int32, b: int32): bool =
+    let ba: int32 = a * 16
+    let bb: int32 = b * 16
+    if ((int32(pool[ba]) ^ int32(pool[bb])) | (int32(pool[ba + 1]) ^ int32(pool[bb + 1])) | (int32(pool[ba + 2]) ^ int32(pool[bb + 2])) | (int32(pool[ba + 3]) ^ int32(pool[bb + 3]))) != 0:
+        return false
+    if ((int32(pool[ba + 4]) ^ int32(pool[bb + 4])) | (int32(pool[ba + 5]) ^ int32(pool[bb + 5])) | (int32(pool[ba + 6]) ^ int32(pool[bb + 6])) | (int32(pool[ba + 7]) ^ int32(pool[bb + 7]))) != 0:
+        return false
+    if ((int32(pool[ba + 8]) ^ int32(pool[bb + 8])) | (int32(pool[ba + 9]) ^ int32(pool[bb + 9])) | (int32(pool[ba + 10]) ^ int32(pool[bb + 10])) | (int32(pool[ba + 11]) ^ int32(pool[bb + 11]))) != 0:
+        return false
+    if ((int32(pool[ba + 12]) ^ int32(pool[bb + 12])) | (int32(pool[ba + 13]) ^ int32(pool[bb + 13])) | (int32(pool[ba + 14]) ^ int32(pool[bb + 14])) | (int32(pool[ba + 15]) ^ int32(pool[bb + 15]))) != 0:
+        return false
+    return true
+
+// @region_bounded
+fn rehash(state: var uint8[], hash: var uint64[], keyId: var int32[], val: var int64[],
+          cap: var int32, used: var int32, tombs: var int32, newCap: int32) =
+    var nState: uint8[]
+    var nHash: uint64[]
+    var nKeyId: int32[]
+    var nVal: int64[]
+    setLen(nState, newCap)
+    setLen(nHash, newCap)
+    setLen(nKeyId, newCap)
+    setLen(nVal, newCap)
+    let mask: int32 = newCap - 1
+    var moved: int32
+    for i in 0..<cap:
+        if int32(state[i]) == 1:
+            var slot: int32 = int32(hash[i] & uint64(mask))
+            while int32(nState[slot]) == 1:
+                slot = (slot + 1) & mask
+            nState[slot] = uint8(1)
+            nHash[slot] = hash[i]
+            nKeyId[slot] = keyId[i]
+            nVal[slot] = val[i]
+            moved = moved + 1
+    setLen(state, newCap)
+    setLen(hash, newCap)
+    setLen(keyId, newCap)
+    setLen(val, newCap)
+    for i in 0..<newCap:
+        state[i] = nState[i]
+        hash[i] = nHash[i]
+        keyId[i] = nKeyId[i]
+        val[i] = nVal[i]
+    cap = newCap
+    used = moved
+    tombs = 0
+
+fn mapPut(state: var uint8[], hash: var uint64[], keyId: var int32[], val: var int64[],
+          cap: var int32, used: var int32, tombs: var int32,
+          pool: uint8[], kid: int32, h: uint64, v: int64) =
+    if (used + tombs) * 10 >= cap * 7:
+        var nextCap: int32 = cap
+        if used * 2 >= cap:
+            nextCap = cap * 2
+        rehash(state, hash, keyId, val, cap, used, tombs, nextCap)
+    let mask: int32 = cap - 1
+    var slot: int32 = int32(h & uint64(mask))
+    var firstTomb: int32 = -1
+    for _p in 0..<cap:
+        let st: int32 = int32(state[slot])
+        if st == 0:
+            var dst: int32 = slot
+            if firstTomb >= 0:
+                dst = firstTomb
+                tombs = tombs - 1
+            state[dst] = uint8(1)
+            hash[dst] = h
+            keyId[dst] = kid
+            val[dst] = v
+            used = used + 1
+            return
+        elif st == 2:
+            if firstTomb < 0:
+                firstTomb = slot
+        elif hash[slot] == h && keysEq(pool, keyId[slot], kid):
+            val[slot] = v
+            return
+        slot = (slot + 1) & mask
+
+fn mapGet(state: uint8[], hash: uint64[], keyId: int32[], val: int64[],
+          cap: int32, pool: uint8[], kid: int32, h: uint64, outVal: var int64): bool =
+    let mask: int32 = cap - 1
+    var slot: int32 = int32(h & uint64(mask))
+    for _p in 0..<cap:
+        let st: int32 = int32(state[slot])
+        if st == 0:
+            return false
+        if st == 1 && hash[slot] == h && keysEq(pool, keyId[slot], kid):
+            outVal = val[slot]
+            return true
+        slot = (slot + 1) & mask
+    return false
+
+fn mapDel(state: var uint8[], hash: uint64[], keyId: int32[],
+          cap: int32, used: var int32, tombs: var int32,
+          pool: uint8[], kid: int32, h: uint64): bool =
+    let mask: int32 = cap - 1
+    var slot: int32 = int32(h & uint64(mask))
+    for _p in 0..<cap:
+        let st: int32 = int32(state[slot])
+        if st == 0:
+            return false
+        if st == 1 && hash[slot] == h && keysEq(pool, keyId[slot], kid):
+            state[slot] = uint8(2)
+            used = used - 1
+            tombs = tombs + 1
+            return true
+        slot = (slot + 1) & mask
+    return false
+
+// @region_bounded
+fn main(): int32 =
+    let keyCount: int32 = 32768
+    var pool: uint8[]
+    initKeys(pool, keyCount)
+    var hashes: uint64[]
+    setLen(hashes, keyCount)
+    for k in 0..<keyCount:
+        hashes[k] = hashKey(pool, k)
+    var cap: int32 = 64
+    var used: int32
+    var tombs: int32
+    var state: uint8[]
+    var hash: uint64[]
+    var keyId: int32[]
+    var val: int64[]
+    setLen(state, cap)
+    setLen(hash, cap)
+    setLen(keyId, cap)
+    setLen(val, cap)
+
+    var rng: uint32 = uint32(0x13572468)
+    var chk: uint64 = uint64(14695981039346656037)
+    for round in 0..<4:
+        for k in 0..<keyCount:
+            let v: int64 = int64(k) * int64(17) + int64(round)
+            mapPut(state, hash, keyId, val, cap, used, tombs, pool, k, hashes[k], v)
+        for _q in 0..<40000:
+            let r: uint32 = lcgNext(rng)
+            let k: int32 = int32((r >> uint32(4)) & uint32(32767))
+            let op: uint32 = r & uint32(7)
+            if op < uint32(5):
+                var got: int64
+                if mapGet(state, hash, keyId, val, cap, pool, k, hashes[k], got):
+                    chk = fnvMix(chk, uint64(got))
+                else:
+                    chk = fnvMix(chk, uint64(0xDEAD))
+            elif op < uint32(7):
+                let _d: bool = mapDel(state, hash, keyId, cap, used, tombs, pool, k, hashes[k])
+            else:
+                let nv: int64 = int64(uint64(r) & uint64(0xFFFFFFFF)) ^ int64(k)
+                mapPut(state, hash, keyId, val, cap, used, tombs, pool, k, hashes[k], nv)
+    chk = fnvMix(chk, uint64(cap))
+    chk = fnvMix(chk, uint64(used))
+    chk = fnvMix(chk, uint64(tombs))
+    for i in 0..<cap:
+        if int32(state[i]) == 1:
+            chk = fnvMix(chk, uint64(val[i]))
+    owWriteChecksum(chk)
+    return 0

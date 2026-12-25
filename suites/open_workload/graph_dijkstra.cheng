@@ -1,0 +1,137 @@
+# Open workload benchmark 5: sparse graph Dijkstra SSSP with binary min-heap.
+
+@importc("write")
+fn owWriteFd(fd: int32, buf: var uint8[32], n: int64): int64
+
+fn owWriteChecksum(chk: uint64) =
+    var out: uint8[32]
+    out[0] = uint8(67)
+    out[1] = uint8(72)
+    out[2] = uint8(69)
+    out[3] = uint8(67)
+    out[4] = uint8(75)
+    out[5] = uint8(83)
+    out[6] = uint8(85)
+    out[7] = uint8(77)
+    out[8] = uint8(61)
+    for i in 0..<16:
+        let shift: uint64 = uint64((15 - i) * 4)
+        let nib: int32 = int32((chk >> shift) & uint64(15))
+        if nib < 10:
+            out[9 + i] = uint8(48 + nib)
+        else:
+            out[9 + i] = uint8(87 + nib)
+    out[25] = uint8(10)
+    let _w: int64 = owWriteFd(1, out, int64(26))
+
+fn lcgNext(s: var uint32): uint32 =
+    s = s * uint32(1664525) + uint32(1013904223)
+    return s
+
+fn fnvMix(h: uint64, v: uint64): uint64 =
+    return (h ^ v) * uint64(1099511628211)
+
+fn buildGraph(to: var int32[24576], wt: var int32[24576]) =
+    var rng: uint32 = uint32(0x13572468)
+    for u in 0..<4096:
+        let base: int32 = u * 6
+        for e in 0..<6:
+            let r1: uint32 = (lcgNext(rng) >> uint32(16)) & uint32(0xFFFF)
+            let r2: uint32 = (lcgNext(rng) >> uint32(16)) & uint32(0xFFFF)
+            var v: int32
+            if e == 0:
+                v = (u + 1) & 4095
+            else:
+                v = int32(r1 & uint32(4095))
+            let w: int32 = 1 + int32(r2 % uint32(1000))
+            to[base + e] = v
+            wt[base + e] = w
+
+fn heapPush(hd: var int32[32768], hu: var int32[32768], hsize: var int32, d: int32, u: int32) =
+    var i: int32 = hsize
+    if i >= 32768:
+        return
+    hsize = i + 1
+    while i > 0:
+        let p: int32 = (i - 1) >> 1
+        if hd[p] <= d:
+            break
+        hd[i] = hd[p]
+        hu[i] = hu[p]
+        i = p
+    hd[i] = d
+    hu[i] = u
+
+fn heapPop(hd: var int32[32768], hu: var int32[32768], hsize: var int32, outD: var int32, outU: var int32) =
+    outD = hd[0]
+    outU = hu[0]
+    let n: int32 = hsize - 1
+    hsize = n
+    if n <= 0:
+        return
+    let d: int32 = hd[n]
+    let u: int32 = hu[n]
+    var i: int32
+    while true:
+        let l: int32 = (i << 1) + 1
+        if l >= n:
+            break
+        let r: int32 = l + 1
+        var best: int32 = l
+        if r < n && hd[r] < hd[l]:
+            best = r
+        if hd[best] >= d:
+            break
+        hd[i] = hd[best]
+        hu[i] = hu[best]
+        i = best
+    hd[i] = d
+    hu[i] = u
+
+fn dijkstra(to: var int32[24576], wt: var int32[24576],
+            dist: var int32[4096], hd: var int32[32768], hu: var int32[32768],
+            src: int32): uint64 =
+    for i in 0..<4096:
+        dist[i] = 0x3FFFFFFF
+    var hsize: int32
+    dist[src] = 0
+    heapPush(hd, hu, hsize, 0, src)
+    while hsize > 0:
+        var d: int32
+        var u: int32
+        heapPop(hd, hu, hsize, d, u)
+        if d > dist[u]:
+            continue
+        let base: int32 = u * 6
+        for e in 0..<6:
+            let v: int32 = to[base + e]
+            let nd: int32 = d + wt[base + e]
+            if nd < dist[v]:
+                dist[v] = nd
+                heapPush(hd, hu, hsize, nd, v)
+    var h: uint64 = uint64(14695981039346656037)
+    var reach: uint64
+    var maxD: int32
+    for i in 0..<4096:
+        let di: int32 = dist[i]
+        if di < 0x3FFFFFFF:
+            reach = reach + uint64(1)
+            if di > maxD:
+                maxD = di
+            h = fnvMix(h, uint64(di))
+    return h ^ (reach << uint64(32)) ^ uint64(maxD)
+
+fn main(): int32 =
+    var to: int32[24576]
+    var wt: int32[24576]
+    var dist: int32[4096]
+    var hd: int32[32768]
+    var hu: int32[32768]
+    buildGraph(to, wt)
+    var chk: uint64 = uint64(14695981039346656037)
+    for s in 0..<32:
+        let src: int32 = (s * 127 + 19) & 4095
+        let r: uint64 = dijkstra(to, wt, dist, hd, hu, src)
+        chk = fnvMix(chk, r)
+    owWriteChecksum(chk)
+    return 0

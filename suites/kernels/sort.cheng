@@ -1,0 +1,108 @@
+# Fair non-name-matched benchmark 2: Iterative quicksort.
+
+@importc("write")
+fn nlbWriteFd(fd: int32, buf: var uint8[64], n: int64): int64
+@importc("clock_gettime")
+fn nlbClockGettime(clkId: int32, ts: var int64[2]): int32
+
+fn nlbMonoNs(): int64 =
+    var ts: int64[2]
+    let _rc: int32 = nlbClockGettime(6, ts)
+    return ts[0] * int64(1000000000) + ts[1]
+
+fn nlbAppendByte(buf: var uint8[64], pos: var int32, b: int32) =
+    if pos < 64:
+        buf[pos] = uint8(b & 255)
+        pos = pos + 1
+
+fn nlbAppendU64(buf: var uint8[64], pos: var int32, v: uint64) =
+    var digits: uint8[24]
+    var n: int32
+    var cur: uint64 = v
+    if cur == uint64(0):
+        nlbAppendByte(buf, pos, 48)
+        return
+    while cur > uint64(0) && n < 24:
+        let q: uint64 = cur / uint64(10)
+        let r: uint64 = cur - q * uint64(10)
+        digits[n] = uint8(48 + int32(r))
+        n = n + 1
+        cur = q
+    var i: int32 = n - 1
+    while i >= 0:
+        nlbAppendByte(buf, pos, int32(digits[i]))
+        i = i - 1
+
+fn nlbWriteMetric(c0: int32, c1: int32, c2: int32, val: uint64) =
+    var out: uint8[64]
+    var pos: int32
+    nlbAppendByte(out, pos, c0)
+    nlbAppendByte(out, pos, c1)
+    nlbAppendByte(out, pos, c2)
+    nlbAppendByte(out, pos, 61)
+    nlbAppendU64(out, pos, val)
+    nlbAppendByte(out, pos, 10)
+    let _w: int64 = nlbWriteFd(1, out, int64(pos))
+
+fn nlb_q7x_qsort(arr: var int32[2048], lo0: int32, hi0: int32) =
+    var stackLo: int32[64]
+    var stackHi: int32[64]
+    var sp: int32
+    stackLo[0] = lo0
+    stackHi[0] = hi0
+    sp = 1
+    while sp > 0:
+        sp = sp - 1
+        let lo: int32 = stackLo[sp]
+        let hi: int32 = stackHi[sp]
+        if lo >= hi:
+            continue
+        let pivot: int32 = arr[(lo + hi) >> 1]
+        var i: int32 = lo
+        var j: int32 = hi
+        while i <= j:
+            while arr[i] < pivot:
+                i = i + 1
+            while arr[j] > pivot:
+                j = j - 1
+            if i <= j:
+                let tmp: int32 = arr[i]
+                arr[i] = arr[j]
+                arr[j] = tmp
+                i = i + 1
+                j = j - 1
+        if (j - lo) > (hi - i):
+            if lo < j:
+                stackLo[sp] = lo
+                stackHi[sp] = j
+                sp = sp + 1
+            if i < hi:
+                stackLo[sp] = i
+                stackHi[sp] = hi
+                sp = sp + 1
+        else:
+            if i < hi:
+                stackLo[sp] = i
+                stackHi[sp] = hi
+                sp = sp + 1
+            if lo < j:
+                stackLo[sp] = lo
+                stackHi[sp] = j
+                sp = sp + 1
+
+fn main(): int32 =
+    var arr: int32[2048]
+    let iters: int32 = 200
+    var chk: uint64
+    let t0: int64 = nlbMonoNs()
+    for it in 0..<iters:
+        var s: uint32 = uint32(0x9E3779B9) ^ uint32(it * 2654435761)
+        for i in 0..<2048:
+            s = s * uint32(1664525) + uint32(1013904223)
+            arr[i] = int32(s & uint32(0x7FFFFFFF))
+        nlb_q7x_qsort(arr, 0, 2047)
+        chk = chk ^ (uint64(arr[0]) + uint64(arr[1024]) * uint64(3) + uint64(arr[2047]) * uint64(7))
+    let dt: uint64 = uint64(nlbMonoNs() - t0)
+    nlbWriteMetric(67, 72, 75, chk)
+    nlbWriteMetric(78, 83, 95, dt)
+    return 0

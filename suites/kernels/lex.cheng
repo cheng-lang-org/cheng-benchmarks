@@ -1,0 +1,111 @@
+# Fair non-name-matched benchmark 1: Lexer/tokenizer state machine.
+
+@importc("write")
+fn nlbWriteFd(fd: int32, buf: var uint8[64], n: int64): int64
+@importc("clock_gettime")
+fn nlbClockGettime(clkId: int32, ts: var int64[2]): int32
+
+fn nlbMonoNs(): int64 =
+    var ts: int64[2]
+    let _rc: int32 = nlbClockGettime(6, ts)
+    return ts[0] * int64(1000000000) + ts[1]
+
+fn nlbAppendByte(buf: var uint8[64], pos: var int32, b: int32) =
+    if pos < 64:
+        buf[pos] = uint8(b & 255)
+        pos = pos + 1
+
+fn nlbAppendU64(buf: var uint8[64], pos: var int32, v: uint64) =
+    var digits: uint8[24]
+    var n: int32
+    var cur: uint64 = v
+    if cur == uint64(0):
+        nlbAppendByte(buf, pos, 48)
+        return
+    while cur > uint64(0) && n < 24:
+        let q: uint64 = cur / uint64(10)
+        let r: uint64 = cur - q * uint64(10)
+        digits[n] = uint8(48 + int32(r))
+        n = n + 1
+        cur = q
+    var i: int32 = n - 1
+    while i >= 0:
+        nlbAppendByte(buf, pos, int32(digits[i]))
+        i = i - 1
+
+fn nlbWriteMetric(c0: int32, c1: int32, c2: int32, val: uint64) =
+    var out: uint8[64]
+    var pos: int32
+    nlbAppendByte(out, pos, c0)
+    nlbAppendByte(out, pos, c1)
+    nlbAppendByte(out, pos, c2)
+    nlbAppendByte(out, pos, 61)
+    nlbAppendU64(out, pos, val)
+    nlbAppendByte(out, pos, 10)
+    let _w: int64 = nlbWriteFd(1, out, int64(pos))
+
+fn nlbIsAlpha(b: int32): bool =
+    return (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95
+
+fn nlbIsDigit(b: int32): bool =
+    return b >= 48 && b <= 57
+
+fn nlb_q7x_lex_scan(buf: var uint8[4096], n: int32): uint64 =
+    var i: int32
+    var acc: uint64 = uint64(14695981039346656037)
+    var tokCount: uint64
+    while i < n:
+        let ch: int32 = int32(buf[i])
+        if ch == 32 || ch == 10 || ch == 9:
+            i = i + 1
+            continue
+        if nlbIsAlpha(ch):
+            var h: uint64 = uint64(2166136261)
+            while i < n:
+                let c: int32 = int32(buf[i])
+                if !nlbIsAlpha(c) && !nlbIsDigit(c):
+                    break
+                h = (h ^ uint64(c)) * uint64(16777619)
+                i = i + 1
+            acc = (acc ^ h) * uint64(1099511628211)
+            tokCount = tokCount + uint64(1)
+            continue
+        if nlbIsDigit(ch):
+            var v: uint64
+            while i < n && nlbIsDigit(int32(buf[i])):
+                v = v * uint64(10) + uint64(int32(buf[i]) - 48)
+                i = i + 1
+            acc = (acc ^ (v + uint64(17))) * uint64(1099511628211)
+            tokCount = tokCount + uint64(1)
+            continue
+        acc = (acc ^ uint64(ch + 1000)) * uint64(1099511628211)
+        tokCount = tokCount + uint64(1)
+        i = i + 1
+    return acc ^ (tokCount << uint64(32))
+
+fn main(): int32 =
+    var src: uint8[4096]
+    var s: uint32 = uint32(0x13579BDF)
+    for i in 0..<4096:
+        s = s * uint32(1664525) + uint32(1013904223)
+        let r: int32 = int32((s >> uint32(24)) & uint32(31))
+        if r < 6:
+            src[i] = uint8(32)
+        elif r < 16:
+            src[i] = uint8(97 + (r - 6))
+        elif r < 24:
+            src[i] = uint8(48 + (r - 16))
+        elif r == 24:
+            src[i] = uint8(10)
+        else:
+            src[i] = uint8(40 + (r - 25))
+    let iters: int32 = 500
+    var chk: uint64
+    let t0: int64 = nlbMonoNs()
+    for it in 0..<iters:
+        src[it & 4095] = uint8(97 + (it & 15))
+        chk = chk ^ nlb_q7x_lex_scan(src, 4096)
+    let dt: uint64 = uint64(nlbMonoNs() - t0)
+    nlbWriteMetric(67, 72, 75, chk)
+    nlbWriteMetric(78, 83, 95, dt)
+    return 0

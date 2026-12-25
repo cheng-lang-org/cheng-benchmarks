@@ -1,0 +1,245 @@
+# Macro-benchmark 3: Order-16 in-memory B-Tree / KV engine (insert, lookup, update, range scan).
+
+@importc("write")
+fn mbbWriteFd(fd: int32, buf: var uint8[64], n: int64): int64
+@importc("clock_gettime")
+fn mbbClockGettime(clkId: int32, ts: var int64[2]): int32
+
+fn mbbMonoNs(): int64 =
+    var ts: int64[2]
+    let _rc: int32 = mbbClockGettime(6, ts)
+    return ts[0] * int64(1000000000) + ts[1]
+
+fn mbbAppendByte(buf: var uint8[64], pos: var int32, b: int32) =
+    if pos < 64:
+        buf[pos] = uint8(b & 255)
+        pos = pos + 1
+
+fn mbbAppendU64(buf: var uint8[64], pos: var int32, v: uint64) =
+    var digits: uint8[24]
+    var n: int32
+    var cur: uint64 = v
+    if cur == uint64(0):
+        mbbAppendByte(buf, pos, 48)
+        return
+    while cur > uint64(0) && n < 24:
+        let q: uint64 = cur / uint64(10)
+        let r: uint64 = cur - q * uint64(10)
+        digits[n] = uint8(48 + int32(r))
+        n = n + 1
+        cur = q
+    var i: int32 = n - 1
+    while i >= 0:
+        mbbAppendByte(buf, pos, int32(digits[i]))
+        i = i - 1
+
+fn mbbWriteMetric(c0: int32, c1: int32, c2: int32, val: uint64) =
+    var out: uint8[64]
+    var pos: int32
+    mbbAppendByte(out, pos, c0)
+    mbbAppendByte(out, pos, c1)
+    mbbAppendByte(out, pos, c2)
+    mbbAppendByte(out, pos, 61)
+    mbbAppendU64(out, pos, val)
+    mbbAppendByte(out, pos, 10)
+    let _w: int64 = mbbWriteFd(1, out, int64(pos))
+
+# Order-16 B-Tree: t = 8, max keys = 15, max children = 16
+type BTreeNode = object
+    keys: int64[16]
+    vals: uint64[16]
+    children: int32[16]
+    n: int32
+    isLeaf: bool
+
+type BTree = object
+    nodes: BTreeNode[512]
+    nodeCount: int32
+    root: int32
+
+fn mbbAllocNode(tree: var BTree, isLeaf: bool): int32 =
+    if tree.nodeCount >= 512:
+        return -1
+    let idx: int32 = tree.nodeCount
+    tree.nodeCount = tree.nodeCount + 1
+    tree.nodes[idx].n = 0
+    tree.nodes[idx].isLeaf = isLeaf
+    for i in 0..<16:
+        tree.nodes[idx].keys[i] = int64(0)
+        tree.nodes[idx].vals[i] = uint64(0)
+        tree.nodes[idx].children[i] = -1
+    return idx
+
+fn mbbInit(tree: var BTree) =
+    tree.nodeCount = 0
+    tree.root = mbbAllocNode(tree, true)
+
+fn mbbSearch(tree: var BTree, key: int64, found: var bool): uint64 =
+    found = false
+    var cur: int32 = tree.root
+    while cur >= 0:
+        let n: int32 = tree.nodes[cur].n
+        var i: int32
+        while i < n && key > tree.nodes[cur].keys[i]:
+            i = i + 1
+        if i < n && key == tree.nodes[cur].keys[i]:
+            found = true
+            return tree.nodes[cur].vals[i]
+        if tree.nodes[cur].isLeaf:
+            return uint64(0)
+        cur = tree.nodes[cur].children[i]
+    return uint64(0)
+
+fn mbbUpdate(tree: var BTree, key: int64, val: uint64): bool =
+    var cur: int32 = tree.root
+    while cur >= 0:
+        let n: int32 = tree.nodes[cur].n
+        var i: int32
+        while i < n && key > tree.nodes[cur].keys[i]:
+            i = i + 1
+        if i < n && key == tree.nodes[cur].keys[i]:
+            tree.nodes[cur].vals[i] = val
+            return true
+        if tree.nodes[cur].isLeaf:
+            return false
+        cur = tree.nodes[cur].children[i]
+    return false
+
+fn mbbSplitChild(tree: var BTree, xIdx: int32, i: int32) =
+    let yIdx: int32 = tree.nodes[xIdx].children[i]
+    let zIdx: int32 = mbbAllocNode(tree, tree.nodes[yIdx].isLeaf)
+    if zIdx < 0:
+        return
+    tree.nodes[zIdx].n = 7
+    for j in 0..<7:
+        tree.nodes[zIdx].keys[j] = tree.nodes[yIdx].keys[j + 8]
+        tree.nodes[zIdx].vals[j] = tree.nodes[yIdx].vals[j + 8]
+    if !tree.nodes[yIdx].isLeaf:
+        for j in 0..<8:
+            tree.nodes[zIdx].children[j] = tree.nodes[yIdx].children[j + 8]
+    tree.nodes[yIdx].n = 7
+    var j: int32 = tree.nodes[xIdx].n
+    while j >= i + 1:
+        tree.nodes[xIdx].children[j + 1] = tree.nodes[xIdx].children[j]
+        j = j - 1
+    tree.nodes[xIdx].children[i + 1] = zIdx
+    j = tree.nodes[xIdx].n - 1
+    while j >= i:
+        tree.nodes[xIdx].keys[j + 1] = tree.nodes[xIdx].keys[j]
+        tree.nodes[xIdx].vals[j + 1] = tree.nodes[xIdx].vals[j]
+        j = j - 1
+    tree.nodes[xIdx].keys[i] = tree.nodes[yIdx].keys[7]
+    tree.nodes[xIdx].vals[i] = tree.nodes[yIdx].vals[7]
+    tree.nodes[xIdx].n = tree.nodes[xIdx].n + 1
+
+fn mbbInsert(tree: var BTree, key: int64, val: uint64) =
+    if mbbUpdate(tree, key, val):
+        return
+    let r: int32 = tree.root
+    if tree.nodes[r].n == 15:
+        let s: int32 = mbbAllocNode(tree, false)
+        if s < 0:
+            return
+        tree.root = s
+        tree.nodes[s].children[0] = r
+        mbbSplitChild(tree, s, 0)
+    var cur: int32 = tree.root
+    while true:
+        if tree.nodes[cur].isLeaf:
+            var i: int32 = tree.nodes[cur].n - 1
+            while i >= 0 && key < tree.nodes[cur].keys[i]:
+                tree.nodes[cur].keys[i + 1] = tree.nodes[cur].keys[i]
+                tree.nodes[cur].vals[i + 1] = tree.nodes[cur].vals[i]
+                i = i - 1
+            tree.nodes[cur].keys[i + 1] = key
+            tree.nodes[cur].vals[i + 1] = val
+            tree.nodes[cur].n = tree.nodes[cur].n + 1
+            return
+        var i: int32 = tree.nodes[cur].n - 1
+        while i >= 0 && key < tree.nodes[cur].keys[i]:
+            i = i - 1
+        i = i + 1
+        let ch: int32 = tree.nodes[cur].children[i]
+        if tree.nodes[ch].n == 15:
+            mbbSplitChild(tree, cur, i)
+            if key > tree.nodes[cur].keys[i]:
+                i = i + 1
+        cur = tree.nodes[cur].children[i]
+
+fn mbbRangeScan(tree: var BTree, lo: int64, hi: int64): uint64 =
+    var stkNode: int32[16]
+    var stkIdx: int32[16]
+    var sp: int32 = 1
+    stkNode[0] = tree.root
+    stkIdx[0] = 0
+    var h: uint64 = uint64(14695981039346656037)
+    while sp > 0:
+        let nd: int32 = stkNode[sp - 1]
+        let idx: int32 = stkIdx[sp - 1]
+        if nd < 0:
+            sp = sp - 1
+            continue
+        let n: int32 = tree.nodes[nd].n
+        if idx > n:
+            sp = sp - 1
+            continue
+        if idx < n:
+            let k: int64 = tree.nodes[nd].keys[idx]
+            if !tree.nodes[nd].isLeaf && k >= lo:
+                let ch: int32 = tree.nodes[nd].children[idx]
+                stkIdx[sp - 1] = idx + 1
+                if k >= lo && k <= hi:
+                    h = (h ^ uint64(k) ^ tree.nodes[nd].vals[idx]) * uint64(1099511628211)
+                if ch >= 0 && sp < 16:
+                    stkNode[sp] = ch
+                    stkIdx[sp] = 0
+                    sp = sp + 1
+            else:
+                stkIdx[sp - 1] = idx + 1
+                if k >= lo && k <= hi:
+                    h = (h ^ uint64(k) ^ tree.nodes[nd].vals[idx]) * uint64(1099511628211)
+        else:
+            sp = sp - 1
+            if !tree.nodes[nd].isLeaf:
+                let ch: int32 = tree.nodes[nd].children[n]
+                if ch >= 0 && (n == 0 || tree.nodes[nd].keys[n - 1] <= hi):
+                    if sp < 16:
+                        stkNode[sp] = ch
+                        stkIdx[sp] = 0
+                        sp = sp + 1
+    return h
+
+fn main(): int32 =
+    var tree: BTree
+    let rounds: int32 = 20
+    var chk: uint64
+    let t0: int64 = mbbMonoNs()
+    for r in 0..<rounds:
+        mbbInit(tree)
+        var s: uint32 = uint32(0x9E3779B9) + uint32(r * 1337)
+        for i in 0..<1800:
+            s = s * uint32(1664525) + uint32(1013904223)
+            let k: int64 = int64((s >> uint32(16)) & uint32(4095))
+            let v: uint64 = (uint64(s) & uint64(0xffffffff)) * uint64(2654435761) + uint64(i)
+            mbbInsert(tree, k, v)
+        for i in 0..<1200:
+            s = s * uint32(1664525) + uint32(1013904223)
+            let k: int64 = int64((s >> uint32(16)) & uint32(4095))
+            var found: bool
+            let v: uint64 = mbbSearch(tree, k, found)
+            if found:
+                chk = chk ^ v
+            else:
+                chk = chk ^ uint64(k + int64(1))
+        for i in 0..<600:
+            s = s * uint32(1664525) + uint32(1013904223)
+            let k: int64 = int64((s >> uint32(16)) & uint32(4095))
+            let v: uint64 = (uint64(s) & uint64(0xffffffff)) ^ uint64(i * 31)
+            mbbInsert(tree, k, v)
+        for i in 0..<20:
+            let lo: int64 = int64((i * 193 + r * 37) & 2047)
+            chk = chk ^ mbbRangeScan(tree, lo, lo + int64(300))
+    let dt: uint64 = uint64(mbbMonoNs() - t0)
+    mbbWriteMetric(67, 72, 75, chk)
+    mbbWriteMetric(78, 83, 95, dt)
+    return 0

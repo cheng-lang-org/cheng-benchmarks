@@ -1,0 +1,14 @@
+@exportc("wasm_bench_run")
+fn wasm_bench_run(iters: int32): uint64 =
+    var s: uint32 = uint32(0x13579BDF)
+    var h0: uint32 = uint32(0x811C9DC5)
+    var h1: uint32 = uint32(0x9E3779B9)
+    var it: int32
+    while it < iters:
+        s = s * uint32(1664525) + uint32(1013904223)
+        h0 = (h0 ^ s) * uint32(16777619)
+        h0 = h0 ^ ((h0 >> uint32(13)) & uint32(0x7FFFF))
+        h1 = (h1 + h0) * uint32(0x85EBCA6B)
+        h1 = h1 ^ ((h1 >> uint32(16)) & uint32(0xFFFF))
+        it = it + 1
+    return (uint64(h1 & uint32(0x7FFFFFFF)) << uint64(32)) | uint64(h0 & uint32(0x7FFFFFFF))

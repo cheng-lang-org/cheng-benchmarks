@@ -1,0 +1,209 @@
+# Open workload benchmark 3: open-addressing KV index with tombstones & growth.
+
+@importc("write")
+fn owWriteFd(fd: int32, buf: var uint8[32], n: int64): int64
+
+fn owWriteChecksum(chk: uint64) =
+    var out: uint8[32]
+    out[0] = uint8(67)
+    out[1] = uint8(72)
+    out[2] = uint8(69)
+    out[3] = uint8(67)
+    out[4] = uint8(75)
+    out[5] = uint8(83)
+    out[6] = uint8(85)
+    out[7] = uint8(77)
+    out[8] = uint8(61)
+    for i in 0..<16:
+        let shift: uint64 = uint64((15 - i) * 4)
+        let nib: int32 = int32((chk >> shift) & uint64(15))
+        if nib < 10:
+            out[9 + i] = uint8(48 + nib)
+        else:
+            out[9 + i] = uint8(87 + nib)
+    out[25] = uint8(10)
+    let _w: int64 = owWriteFd(1, out, int64(26))
+
+fn lcgNext(s: var uint32): uint32 =
+    s = s * uint32(1664525) + uint32(1013904223)
+    return s
+
+fn fnvMix(h: uint64, v: uint64): uint64 =
+    return (h ^ v) * uint64(1099511628211)
+
+fn initKeys(pool: var uint8[262144]) =
+    var rng: uint32 = uint32(0xCAFEBABE)
+    for k in 0..<16384:
+        let base: int32 = k * 16
+        pool[base + 0] = uint8(107)
+        pool[base + 1] = uint8(101)
+        pool[base + 2] = uint8(121)
+        pool[base + 3] = uint8(95)
+        var v: uint32 = uint32(k)
+        for d in 0..<6:
+            let q: uint32 = v / uint32(10)
+            pool[base + 9 - d] = uint8(uint32(48) + (v - q * uint32(10)))
+            v = q
+        let r: uint32 = lcgNext(rng)
+        for j in 10..<16:
+            pool[base + j] = uint8(uint32(97) + ((r >> uint32((j - 10) * 4)) & uint32(15)))
+
+fn hashKey(pool: var uint8[262144], kid: int32): uint64 =
+    let base: int32 = kid * 16
+    var h: uint64 = uint64(14695981039346656037)
+    for j in 0..<16:
+        h = (h ^ uint64(pool[base + j])) * uint64(1099511628211)
+    return h
+
+fn keysEq(pool: var uint8[262144], a: int32, b: int32): bool =
+    let ba: int32 = a * 16
+    let bb: int32 = b * 16
+    for j in 0..<16:
+        if pool[ba + j] != pool[bb + j]:
+            return false
+    return true
+
+fn rehash(state: var uint8[65536], hash: var uint64[65536], keyId: var int32[65536], val: var int64[65536],
+          nState: var uint8[65536], nHash: var uint64[65536], nKeyId: var int32[65536], nVal: var int64[65536],
+          cap: var int32, used: var int32, tombs: var int32, requested: int32) =
+    var newCap: int32 = requested
+    if newCap > 65536:
+        newCap = 65536
+    for i in 0..<newCap:
+        nState[i] = uint8(0)
+    let mask: int32 = newCap - 1
+    var moved: int32
+    for i in 0..<cap:
+        if int32(state[i]) == 1:
+            var slot: int32 = int32(hash[i] & uint64(mask))
+            while int32(nState[slot]) == 1:
+                slot = (slot + 1) & mask
+            nState[slot] = uint8(1)
+            nHash[slot] = hash[i]
+            nKeyId[slot] = keyId[i]
+            nVal[slot] = val[i]
+            moved = moved + 1
+    for i in 0..<newCap:
+        state[i] = nState[i]
+        hash[i] = nHash[i]
+        keyId[i] = nKeyId[i]
+        val[i] = nVal[i]
+    cap = newCap
+    used = moved
+    tombs = 0
+
+fn mapPut(state: var uint8[65536], hash: var uint64[65536], keyId: var int32[65536], val: var int64[65536],
+          nState: var uint8[65536], nHash: var uint64[65536], nKeyId: var int32[65536], nVal: var int64[65536],
+          cap: var int32, used: var int32, tombs: var int32,
+          pool: var uint8[262144], kid: int32, h: uint64, v: int64) =
+    if (used + tombs) * 10 >= cap * 7:
+        var nextCap: int32 = cap
+        if used * 2 >= cap:
+            nextCap = cap * 2
+        if nextCap > 65536:
+            nextCap = 65536
+        rehash(state, hash, keyId, val, nState, nHash, nKeyId, nVal, cap, used, tombs, nextCap)
+    let mask: int32 = cap - 1
+    var slot: int32 = int32(h & uint64(mask))
+    var firstTomb: int32 = -1
+    for _p in 0..<cap:
+        let st: int32 = int32(state[slot])
+        if st == 0:
+            var dst: int32 = slot
+            if firstTomb >= 0:
+                dst = firstTomb
+                tombs = tombs - 1
+            state[dst] = uint8(1)
+            hash[dst] = h
+            keyId[dst] = kid
+            val[dst] = v
+            used = used + 1
+            return
+        elif st == 2:
+            if firstTomb < 0:
+                firstTomb = slot
+        elif hash[slot] == h && keysEq(pool, keyId[slot], kid):
+            val[slot] = v
+            return
+        slot = (slot + 1) & mask
+
+fn mapGet(state: var uint8[65536], hash: var uint64[65536], keyId: var int32[65536], val: var int64[65536],
+          cap: int32, pool: var uint8[262144], kid: int32, h: uint64, outVal: var int64): bool =
+    let mask: int32 = cap - 1
+    var slot: int32 = int32(h & uint64(mask))
+    for _p in 0..<cap:
+        let st: int32 = int32(state[slot])
+        if st == 0:
+            return false
+        if st == 1 && hash[slot] == h && keysEq(pool, keyId[slot], kid):
+            outVal = val[slot]
+            return true
+        slot = (slot + 1) & mask
+    return false
+
+fn mapDel(state: var uint8[65536], hash: var uint64[65536], keyId: var int32[65536],
+          cap: int32, used: var int32, tombs: var int32,
+          pool: var uint8[262144], kid: int32, h: uint64): bool =
+    let mask: int32 = cap - 1
+    var slot: int32 = int32(h & uint64(mask))
+    for _p in 0..<cap:
+        let st: int32 = int32(state[slot])
+        if st == 0:
+            return false
+        if st == 1 && hash[slot] == h && keysEq(pool, keyId[slot], kid):
+            state[slot] = uint8(2)
+            used = used - 1
+            tombs = tombs + 1
+            return true
+        slot = (slot + 1) & mask
+    return false
+
+fn main(): int32 =
+    var pool: uint8[262144]
+    var state: uint8[65536]
+    var hash: uint64[65536]
+    var keyId: int32[65536]
+    var val: int64[65536]
+    var nState: uint8[65536]
+    var nHash: uint64[65536]
+    var nKeyId: int32[65536]
+    var nVal: int64[65536]
+    initKeys(pool)
+    var cap: int32 = 1024
+    var used: int32
+    var tombs: int32
+    var rng: uint32 = uint32(0x2468ACE1)
+    var hits: uint64
+    var misses: uint64
+    var dels: uint64
+    var chk: uint64 = uint64(14695981039346656037)
+    for op in 0..<120000:
+        let r1: uint32 = (lcgNext(rng) >> uint32(16)) & uint32(0xFFFF)
+        let r2: uint32 = (lcgNext(rng) >> uint32(16)) & uint32(0xFFFF)
+        let kid: int32 = int32(r1 & uint32(16383))
+        let h: uint64 = hashKey(pool, kid)
+        let kind: int32 = int32(r2 % uint32(10))
+        if kind < 4:
+            mapPut(state, hash, keyId, val, nState, nHash, nKeyId, nVal, cap, used, tombs, pool, kid, h, int64(op * 7 + kid))
+        elif kind < 8:
+            var outV: int64
+            if mapGet(state, hash, keyId, val, cap, pool, kid, h, outV):
+                hits = hits + uint64(1)
+                chk = fnvMix(chk, uint64(outV))
+            else:
+                misses = misses + uint64(1)
+                chk = fnvMix(chk, uint64(kid + 1))
+        else:
+            if mapDel(state, hash, keyId, cap, used, tombs, pool, kid, h):
+                dels = dels + uint64(1)
+    var liveSum: uint64
+    for i in 0..<cap:
+        if int32(state[i]) == 1:
+            liveSum = liveSum + uint64(val[i])
+    chk = fnvMix(chk, uint64(used))
+    chk = fnvMix(chk, hits)
+    chk = fnvMix(chk, misses)
+    chk = fnvMix(chk, dels)
+    chk = fnvMix(chk, liveSum)
+    owWriteChecksum(chk)
+    return 0

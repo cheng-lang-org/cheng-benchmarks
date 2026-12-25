@@ -1,0 +1,103 @@
+# CLBG Mandelbrot benchmark (N=2000, 50 iters, MSB-first packed 8px/byte, FNV-1a CHK).
+
+@importc("write")
+fn clbgWriteFd(fd: int32, buf: var uint8[64], n: int64): int64
+@importc("clock_gettime")
+fn clbgClockGettime(clkId: int32, ts: var int64[2]): int32
+
+fn clbgMonoNs(): int64 =
+    var ts: int64[2]
+    let _rc: int32 = clbgClockGettime(6, ts)
+    return ts[0] * int64(1000000000) + ts[1]
+
+fn clbgAppendByte(buf: var uint8[64], pos: var int32, b: int32) =
+    if pos < 64:
+        buf[pos] = uint8(b & 255)
+        pos = pos + 1
+
+fn clbgAppendU64(buf: var uint8[64], pos: var int32, v: uint64) =
+    var digits: uint8[24]
+    var n: int32
+    var cur: uint64 = v
+    if cur == uint64(0):
+        clbgAppendByte(buf, pos, 48)
+        return
+    while cur > uint64(0) && n < 24:
+        let q: uint64 = cur / uint64(10)
+        let r: uint64 = cur - q * uint64(10)
+        digits[n] = uint8(48 + int32(r))
+        n = n + 1
+        cur = q
+    var i: int32 = n - 1
+    while i >= 0:
+        clbgAppendByte(buf, pos, int32(digits[i]))
+        i = i - 1
+
+fn clbgWriteMetric(c0: int32, c1: int32, c2: int32, val: uint64) =
+    var out: uint8[64]
+    var pos: int32
+    clbgAppendByte(out, pos, c0)
+    clbgAppendByte(out, pos, c1)
+    clbgAppendByte(out, pos, c2)
+    clbgAppendByte(out, pos, 61)
+    clbgAppendU64(out, pos, val)
+    clbgAppendByte(out, pos, 10)
+    let _w: int64 = clbgWriteFd(1, out, int64(pos))
+
+fn clbgMandelbrotRow(y: int32, rowBuf: var uint8[250]) =
+    let invN: float64 = 2.0 / 2000.0
+    let ci: float64 = float64(y) * invN - 1.0
+    var outIdx: int32
+    var bitAcc: int32
+    var bitNum: int32
+    var x: int32
+    var zr: float64
+    var zi: float64
+    var tr: float64
+    var ti: float64
+    var iter: int32
+    while x < 2000:
+        let cr: float64 = float64(x) * invN - 1.5
+        zr = 0.0
+        zi = 0.0
+        tr = 0.0
+        ti = 0.0
+        iter = 0
+        while iter < 50:
+            if tr + ti > 4.0:
+                iter = 50
+            else:
+                zi = 2.0 * zr * zi + ci
+                zr = tr - ti + cr
+                tr = zr * zr
+                ti = zi * zi
+                iter = iter + 1
+        if tr + ti <= 4.0:
+            bitAcc = bitAcc * 2 + 1
+        else:
+            bitAcc = bitAcc * 2
+        bitNum = bitNum + 1
+        if bitNum == 8:
+            rowBuf[outIdx] = uint8(bitAcc & 255)
+            outIdx = outIdx + 1
+            bitAcc = 0
+            bitNum = 0
+        x = x + 1
+
+fn clbgMandelbrotRun(rowBuf: var uint8[250]): uint64 =
+    var h: uint64 = uint64(0xcbf29ce484222325)
+    let prime: uint64 = uint64(1099511628211)
+    for y in 0..<2000:
+        clbgMandelbrotRow(y, rowBuf)
+        for k in 0..<250:
+            h = (h ^ uint64(rowBuf[k])) * prime
+    return h
+
+fn main(): int32 =
+    var rowBuf: uint8[250]
+    let t0: int64 = clbgMonoNs()
+    let chk: uint64 = clbgMandelbrotRun(rowBuf)
+    let dtNs: uint64 = uint64(clbgMonoNs() - t0)
+    clbgWriteMetric(67, 72, 75, chk)
+    clbgWriteMetric(78, 83, 95, dtNs)
+    return 0

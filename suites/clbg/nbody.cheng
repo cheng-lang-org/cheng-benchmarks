@@ -1,0 +1,163 @@
+# CLBG N-Body benchmark (5 bodies, N=5,000,000 steps, dt=0.01).
+
+@importc("write")
+fn clbgWriteFd(fd: int32, buf: var uint8[64], n: int64): int64
+@importc("clock_gettime")
+fn clbgClockGettime(clkId: int32, ts: var int64[2]): int32
+@importc("sqrt")
+fn clbgSqrt(x: float64): float64
+
+fn clbgMonoNs(): int64 =
+    var ts: int64[2]
+    let _rc: int32 = clbgClockGettime(6, ts)
+    return ts[0] * int64(1000000000) + ts[1]
+
+fn clbgAppendByte(buf: var uint8[64], pos: var int32, b: int32) =
+    if pos < 64:
+        buf[pos] = uint8(b & 255)
+        pos = pos + 1
+
+fn clbgAppendU64(buf: var uint8[64], pos: var int32, v: uint64) =
+    var digits: uint8[24]
+    var n: int32
+    var cur: uint64 = v
+    if cur == uint64(0):
+        clbgAppendByte(buf, pos, 48)
+        return
+    while cur > uint64(0) && n < 24:
+        let q: uint64 = cur / uint64(10)
+        let r: uint64 = cur - q * uint64(10)
+        digits[n] = uint8(48 + int32(r))
+        n = n + 1
+        cur = q
+    var i: int32 = n - 1
+    while i >= 0:
+        clbgAppendByte(buf, pos, int32(digits[i]))
+        i = i - 1
+
+fn clbgWriteMetric(c0: int32, c1: int32, c2: int32, val: uint64) =
+    var out: uint8[64]
+    var pos: int32
+    clbgAppendByte(out, pos, c0)
+    clbgAppendByte(out, pos, c1)
+    clbgAppendByte(out, pos, c2)
+    clbgAppendByte(out, pos, 61)
+    clbgAppendU64(out, pos, val)
+    clbgAppendByte(out, pos, 10)
+    let _w: int64 = clbgWriteFd(1, out, int64(pos))
+
+fn clbgNbodyOffsetMomentum(vx: var float64[5], vy: var float64[5], vz: var float64[5], mass: var float64[5]) =
+    var px: float64
+    var py: float64
+    var pz: float64
+    for i in 0..<5:
+        px = px + vx[i] * mass[i]
+        py = py + vy[i] * mass[i]
+        pz = pz + vz[i] * mass[i]
+    let solarMass: float64 = 39.47841760435743
+    vx[0] = (0.0 - px) / solarMass
+    vy[0] = (0.0 - py) / solarMass
+    vz[0] = (0.0 - pz) / solarMass
+
+fn clbgNbodyAdvance(x: var float64[5], y: var float64[5], z: var float64[5], vx: var float64[5], vy: var float64[5], vz: var float64[5], mass: var float64[5]) =
+    let dt: float64 = 0.01
+    for i in 0..<5:
+        var j: int32 = i + 1
+        while j < 5:
+            let dx: float64 = x[i] - x[j]
+            let dy: float64 = y[i] - y[j]
+            let dz: float64 = z[i] - z[j]
+            let d2: float64 = dx * dx + dy * dy + dz * dz
+            let dist: float64 = clbgSqrt(d2)
+            let mag: float64 = dt / (d2 * dist)
+            let mj: float64 = mass[j] * mag
+            let mi: float64 = mass[i] * mag
+            vx[i] = vx[i] - dx * mj
+            vy[i] = vy[i] - dy * mj
+            vz[i] = vz[i] - dz * mj
+            vx[j] = vx[j] + dx * mi
+            vy[j] = vy[j] + dy * mi
+            vz[j] = vz[j] + dz * mi
+            j = j + 1
+    for i in 0..<5:
+        x[i] = x[i] + dt * vx[i]
+        y[i] = y[i] + dt * vy[i]
+        z[i] = z[i] + dt * vz[i]
+
+fn clbgNbodyEnergy(x: var float64[5], y: var float64[5], z: var float64[5], vx: var float64[5], vy: var float64[5], vz: var float64[5], mass: var float64[5]): float64 =
+    var e: float64
+    for i in 0..<5:
+        e = e + 0.5 * mass[i] * (vx[i] * vx[i] + vy[i] * vy[i] + vz[i] * vz[i])
+        var j: int32 = i + 1
+        while j < 5:
+            let dx: float64 = x[i] - x[j]
+            let dy: float64 = y[i] - y[j]
+            let dz: float64 = z[i] - z[j]
+            let d2: float64 = dx * dx + dy * dy + dz * dz
+            let dist: float64 = clbgSqrt(d2)
+            e = e - (mass[i] * mass[j]) / dist
+            j = j + 1
+    return e
+
+fn main(): int32 =
+    let pi: float64 = 3.141592653589793
+    let solarMass: float64 = 4.0 * pi * pi
+    let daysPerYear: float64 = 365.24
+    var x: float64[5]
+    var y: float64[5]
+    var z: float64[5]
+    var vx: float64[5]
+    var vy: float64[5]
+    var vz: float64[5]
+    var mass: float64[5]
+
+    x[0] = 0.0
+    y[0] = 0.0
+    z[0] = 0.0
+    vx[0] = 0.0
+    vy[0] = 0.0
+    vz[0] = 0.0
+    mass[0] = solarMass
+
+    x[1] = 4.84143144246472090
+    y[1] = -1.16032004402742839
+    z[1] = -0.103622044471123109
+    vx[1] = 0.00166007664274403694 * daysPerYear
+    vy[1] = 0.00769901118419740425 * daysPerYear
+    vz[1] = -0.0000690460016972063023 * daysPerYear
+    mass[1] = 0.000954791938424326609 * solarMass
+
+    x[2] = 8.34336671824457987
+    y[2] = 4.12479856412430479
+    z[2] = -0.403523417114321381
+    vx[2] = -0.00276742510726862411 * daysPerYear
+    vy[2] = 0.00499852801234917238 * daysPerYear
+    vz[2] = 0.0000230417297573763929 * daysPerYear
+    mass[2] = 0.000285885980666130812 * solarMass
+
+    x[3] = 12.8943695621391310
+    y[3] = -15.1111514016986312
+    z[3] = -0.223307578892655734
+    vx[3] = 0.00296460137564761618 * daysPerYear
+    vy[3] = 0.00237847173959480950 * daysPerYear
+    vz[3] = -0.0000296589568540237556 * daysPerYear
+    mass[3] = 0.0000436624404335156298 * solarMass
+
+    x[4] = 15.3796971148509165
+    y[4] = -25.9193146099879641
+    z[4] = 0.179258772950371181
+    vx[4] = 0.00268067772490389322 * daysPerYear
+    vy[4] = 0.00162824170038242295 * daysPerYear
+    vz[4] = -0.0000951592254519715870 * daysPerYear
+    mass[4] = 0.0000515138902046611451 * solarMass
+
+    let t0: int64 = clbgMonoNs()
+    clbgNbodyOffsetMomentum(vx, vy, vz, mass)
+    for _step in 0..<5000000:
+        clbgNbodyAdvance(x, y, z, vx, vy, vz, mass)
+    let eAfter: float64 = clbgNbodyEnergy(x, y, z, vx, vy, vz, mass)
+    let dtNs: uint64 = uint64(clbgMonoNs() - t0)
+    let chk: uint64 = uint64(int64((0.0 - eAfter) * 1000000000.0))
+    clbgWriteMetric(67, 72, 75, chk)
+    clbgWriteMetric(78, 83, 95, dtNs)
+    return 0

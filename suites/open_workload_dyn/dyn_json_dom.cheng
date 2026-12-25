@@ -1,0 +1,354 @@
+# Open workload dynamic benchmark 1: dynamic JSON DOM (JsonNode[] + uint8[] zero-copy spans).
+import std/seqs
+
+@importc("write")
+fn owWriteFd(fd: int32, buf: var uint8[32], n: int64): int64
+
+fn owWriteChecksum(chk: uint64) =
+    var out: uint8[32]
+    out[0] = uint8(67)
+    out[1] = uint8(72)
+    out[2] = uint8(69)
+    out[3] = uint8(67)
+    out[4] = uint8(75)
+    out[5] = uint8(83)
+    out[6] = uint8(85)
+    out[7] = uint8(77)
+    out[8] = uint8(61)
+    for i in 0..<16:
+        let shift: uint64 = uint64((15 - i) * 4)
+        let nib: int32 = int32((chk >> shift) & uint64(15))
+        if nib < 10:
+            out[9 + i] = uint8(48 + nib)
+        else:
+            out[9 + i] = uint8(87 + nib)
+    out[25] = uint8(10)
+    let _w: int64 = owWriteFd(1, out, int64(26))
+
+type
+    JsonNode = object
+        kind: int32
+        keyOff: int32
+        keyLen: int32
+        strOff: int32
+        strLen: int32
+        intVal: int64
+        firstChild: int32
+        nextSib: int32
+
+fn lcgNext(s: var uint32): uint32 =
+    s = s * uint32(1664525) + uint32(1013904223)
+    return s
+
+fn fnvMix(h: uint64, v: uint64): uint64 =
+    return (h ^ v) * uint64(1099511628211)
+
+fn appendByte(buf: var uint8[], b: int32) =
+    add(buf, uint8(b & 255))
+
+fn appendI32(buf: var uint8[], v: int32) =
+    var digits: uint8[16]
+    var n: int32
+    var u: uint32
+    if v < 0:
+        appendByte(buf, 45)
+        u = uint32(0 - v)
+    else:
+        u = uint32(v)
+    if u == uint32(0):
+        appendByte(buf, 48)
+        return
+    while u > uint32(0) && n < 16:
+        let q: uint32 = u / uint32(10)
+        digits[n] = uint8(uint32(48) + (u - q * uint32(10)))
+        n = n + 1
+        u = q
+    var i: int32 = n - 1
+    while i >= 0:
+        appendByte(buf, int32(digits[i]))
+        i = i - 1
+
+fn appendI64(buf: var uint8[], v: int64) =
+    var digits: uint8[24]
+    var n: int32
+    var u: uint64
+    if v < int64(0):
+        appendByte(buf, 45)
+        u = uint64(int64(0) - v)
+    else:
+        u = uint64(v)
+    if u == uint64(0):
+        appendByte(buf, 48)
+        return
+    while u > uint64(0) && n < 24:
+        let q: uint64 = u / uint64(10)
+        digits[n] = uint8(uint64(48) + (u - q * uint64(10)))
+        n = n + 1
+        u = q
+    var i: int32 = n - 1
+    while i >= 0:
+        appendByte(buf, int32(digits[i]))
+        i = i - 1
+
+fn appendSpan(dst: var uint8[], src: uint8[], off: int32, length: int32) =
+    appendSlice(dst, src, off, length)
+
+fn buildJsonDoc(buf: var uint8[], seed: var uint32, itemCount: int32) =
+    reserve(buf, 1024)
+    # {"items":[
+    appendByte(buf, 123); appendByte(buf, 34); appendByte(buf, 105); appendByte(buf, 116)
+    appendByte(buf, 101); appendByte(buf, 109); appendByte(buf, 115); appendByte(buf, 34)
+    appendByte(buf, 58); appendByte(buf, 91)
+    # @delta_live_zero
+    for i in 0..<itemCount:
+        if i > 0:
+            appendByte(buf, 44)
+        let r1: uint32 = lcgNext(seed)
+        let r2: uint32 = lcgNext(seed)
+        let idVal: int32 = i * 3 + int32(r1 & uint32(7))
+        let scoreVal: int32 = int32((r2 >> uint32(8)) & uint32(65535)) - 12000
+        let okFlag: bool = ((r1 >> uint32(16)) & uint32(1)) == uint32(0)
+        # {"id":
+        appendByte(buf, 123); appendByte(buf, 34); appendByte(buf, 105); appendByte(buf, 100)
+        appendByte(buf, 34); appendByte(buf, 58)
+        appendI32(buf, idVal)
+        # ,"name":"item_
+        appendByte(buf, 44); appendByte(buf, 34); appendByte(buf, 110); appendByte(buf, 97)
+        appendByte(buf, 109); appendByte(buf, 101); appendByte(buf, 34); appendByte(buf, 58)
+        appendByte(buf, 34); appendByte(buf, 105); appendByte(buf, 116); appendByte(buf, 101)
+        appendByte(buf, 109); appendByte(buf, 95)
+        appendI32(buf, i)
+        # ","ok":
+        appendByte(buf, 34); appendByte(buf, 44); appendByte(buf, 34); appendByte(buf, 111)
+        appendByte(buf, 107); appendByte(buf, 34); appendByte(buf, 58)
+        if okFlag:
+            appendByte(buf, 116); appendByte(buf, 114); appendByte(buf, 117); appendByte(buf, 101)
+        else:
+            appendByte(buf, 102); appendByte(buf, 97); appendByte(buf, 108); appendByte(buf, 115); appendByte(buf, 101)
+        # ,"score":
+        appendByte(buf, 44); appendByte(buf, 34); appendByte(buf, 115); appendByte(buf, 99)
+        appendByte(buf, 111); appendByte(buf, 114); appendByte(buf, 101); appendByte(buf, 34); appendByte(buf, 58)
+        appendI32(buf, scoreVal)
+        # ,"tags":["t0","t1"]}
+        appendByte(buf, 44); appendByte(buf, 34); appendByte(buf, 116); appendByte(buf, 97)
+        appendByte(buf, 103); appendByte(buf, 115); appendByte(buf, 34); appendByte(buf, 58)
+        appendByte(buf, 91); appendByte(buf, 34); appendByte(buf, 116)
+        appendI32(buf, int32(r1 & uint32(15)))
+        appendByte(buf, 34); appendByte(buf, 44); appendByte(buf, 34); appendByte(buf, 116)
+        appendI32(buf, int32((r2 >> uint32(4)) & uint32(15)))
+        appendByte(buf, 34); appendByte(buf, 93); appendByte(buf, 125)
+    appendByte(buf, 93); appendByte(buf, 125)
+
+fn skipWs(buf: uint8[], pos: var int32) =
+    let n: int32 = len(buf)
+    while pos < n:
+        let c: int32 = int32(buf[pos])
+        if c == 32 || c == 10 || c == 13 || c == 9:
+            pos = pos + 1
+        else:
+            return
+
+fn allocNode(nodes: var JsonNode[], kind: int32): int32 =
+    let id: int32 = len(nodes)
+    var node: JsonNode = JsonNode(
+        kind: kind,
+        keyOff: 0,
+        keyLen: 0,
+        strOff: 0,
+        strLen: 0,
+        intVal: int64(0),
+        firstChild: -1,
+        nextSib: -1
+    )
+    add(nodes, node)
+    return id
+
+fn parseStrSpan(buf: uint8[], pos: var int32, outOff: var int32, outLen: var int32) =
+    pos = pos + 1
+    let start: int32 = pos
+    let n: int32 = len(buf)
+    while pos < n && int32(buf[pos]) != 34:
+        pos = pos + 1
+    outOff = start
+    outLen = pos - start
+    if pos < n:
+        pos = pos + 1
+
+// @bounded_recursion
+fn parseValue(buf: uint8[], pos: var int32, nodes: var JsonNode[]): int32 =
+    skipWs(buf, pos)
+    let n: int32 = len(buf)
+    if pos >= n:
+        return -1
+    let c: int32 = int32(buf[pos])
+    if c == 123:
+        let objId: int32 = allocNode(nodes, 5)
+        pos = pos + 1
+        skipWs(buf, pos)
+        var lastChild: int32 = -1
+        if pos < n && int32(buf[pos]) == 125:
+            pos = pos + 1
+            return objId
+        while pos < n:
+            skipWs(buf, pos)
+            var kOff: int32
+            var kLen: int32
+            parseStrSpan(buf, pos, kOff, kLen)
+            skipWs(buf, pos)
+            if pos < n && int32(buf[pos]) == 58:
+                pos = pos + 1
+            let valId: int32 = parseValue(buf, pos, nodes)
+            if valId >= 0:
+                nodes[valId].keyOff = kOff
+                nodes[valId].keyLen = kLen
+                if lastChild < 0:
+                    nodes[objId].firstChild = valId
+                else:
+                    nodes[lastChild].nextSib = valId
+                lastChild = valId
+            skipWs(buf, pos)
+            if pos < n && int32(buf[pos]) == 44:
+                pos = pos + 1
+            else:
+                if pos < n && int32(buf[pos]) == 125:
+                    pos = pos + 1
+                break
+        return objId
+    elif c == 91:
+        let arrId: int32 = allocNode(nodes, 4)
+        pos = pos + 1
+        skipWs(buf, pos)
+        var lastChild: int32 = -1
+        if pos < n && int32(buf[pos]) == 93:
+            pos = pos + 1
+            return arrId
+        while pos < n:
+            let elemId: int32 = parseValue(buf, pos, nodes)
+            if elemId >= 0:
+                if lastChild < 0:
+                    nodes[arrId].firstChild = elemId
+                else:
+                    nodes[lastChild].nextSib = elemId
+                lastChild = elemId
+            skipWs(buf, pos)
+            if pos < n && int32(buf[pos]) == 44:
+                pos = pos + 1
+            else:
+                if pos < n && int32(buf[pos]) == 93:
+                    pos = pos + 1
+                break
+        return arrId
+    elif c == 34:
+        let sId: int32 = allocNode(nodes, 3)
+        var sOff: int32
+        var sLen: int32
+        parseStrSpan(buf, pos, sOff, sLen)
+        nodes[sId].strOff = sOff
+        nodes[sId].strLen = sLen
+        return sId
+    elif c == 116:
+        let bId: int32 = allocNode(nodes, 1)
+        nodes[bId].intVal = int64(1)
+        pos = pos + 4
+        return bId
+    elif c == 102:
+        let bId: int32 = allocNode(nodes, 1)
+        nodes[bId].intVal = int64(0)
+        pos = pos + 5
+        return bId
+    elif c == 110:
+        let nId: int32 = allocNode(nodes, 0)
+        pos = pos + 4
+        return nId
+    else:
+        let iId: int32 = allocNode(nodes, 2)
+        var neg: bool
+        if pos < n && int32(buf[pos]) == 45:
+            neg = true
+            pos = pos + 1
+        var acc: int64
+        while pos < n:
+            let d: int32 = int32(buf[pos])
+            if d >= 48 && d <= 57:
+                acc = acc * int64(10) + int64(d - 48)
+                pos = pos + 1
+            else:
+                break
+        if neg:
+            acc = int64(0) - acc
+        nodes[iId].intVal = acc
+        return iId
+
+// @bounded_recursion
+fn serializeDom(nodes: JsonNode[], src: uint8[], id: int32, outBuf: var uint8[]) =
+    let k: int32 = nodes[id].kind
+    if k == 0:
+        appendByte(outBuf, 110); appendByte(outBuf, 117); appendByte(outBuf, 108); appendByte(outBuf, 108)
+    elif k == 1:
+        if nodes[id].intVal != int64(0):
+            appendByte(outBuf, 116); appendByte(outBuf, 114); appendByte(outBuf, 117); appendByte(outBuf, 101)
+        else:
+            appendByte(outBuf, 102); appendByte(outBuf, 97); appendByte(outBuf, 108); appendByte(outBuf, 115); appendByte(outBuf, 101)
+    elif k == 2:
+        appendI64(outBuf, nodes[id].intVal)
+    elif k == 3:
+        appendByte(outBuf, 34)
+        appendSlice(outBuf, src, nodes[id].strOff, nodes[id].strLen)
+        appendByte(outBuf, 34)
+    elif k == 4:
+        appendByte(outBuf, 91)
+        var c: int32 = nodes[id].firstChild
+        var first: bool = true
+        while c >= 0:
+            if !first:
+                appendByte(outBuf, 44)
+            first = false
+            serializeDom(nodes, src, c, outBuf)
+            c = nodes[c].nextSib
+        appendByte(outBuf, 93)
+    else:
+        appendByte(outBuf, 123)
+        var c: int32 = nodes[id].firstChild
+        var first: bool = true
+        while c >= 0:
+            if !first:
+                appendByte(outBuf, 44)
+            first = false
+            appendByte(outBuf, 34)
+            appendSlice(outBuf, src, nodes[c].keyOff, nodes[c].keyLen)
+            appendByte(outBuf, 34)
+            appendByte(outBuf, 58)
+            serializeDom(nodes, src, c, outBuf)
+            c = nodes[c].nextSib
+        appendByte(outBuf, 125)
+
+// @region_bounded
+fn runJsonRound(roundIdx: int32, seed: var uint32): uint64 =
+    var jsonBuf: uint8[]
+    buildJsonDoc(jsonBuf, seed, 500 + (roundIdx & 63))
+    var nodes: JsonNode[]
+    reserve(nodes, 256)
+    var pos: int32
+    let rootId: int32 = parseValue(jsonBuf, pos, nodes)
+    var outBuf: uint8[]
+    reserve(outBuf, len(jsonBuf))
+    if rootId >= 0:
+        serializeDom(nodes, jsonBuf, rootId, outBuf)
+    var h: uint64 = uint64(14695981039346656037)
+    h = fnvMix(h, uint64(len(nodes)))
+    h = fnvMix(h, uint64(len(outBuf)))
+    for i in 0..<len(nodes):
+        h = fnvMix(h, uint64(nodes[i].kind))
+        h = fnvMix(h, uint64(nodes[i].intVal))
+    for i in 0..<len(outBuf):
+        h = fnvMix(h, uint64(outBuf[i]))
+    return h
+
+fn main(): int32 =
+    var seed: uint32 = uint32(0xCAFEBABE)
+    var chk: uint64 = uint64(14695981039346656037)
+    for r in 0..<40:
+        let rh: uint64 = runJsonRound(r, seed)
+        chk = fnvMix(chk, rh)
+    owWriteChecksum(chk)
+    return 0

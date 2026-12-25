@@ -1,0 +1,137 @@
+# CLBG binary-trees (maxDepth=15, minDepth=4) with iterative arena build+check.
+
+@importc("write")
+fn nlbWriteFd(fd: int32, buf: var uint8[64], n: int64): int64
+@importc("clock_gettime")
+fn nlbClockGettime(clkId: int32, ts: var int64[2]): int32
+
+var btLeft: int32[131072]
+var btRight: int32[131072]
+
+fn nlbMonoNs(): int64 =
+    var ts: int64[2]
+    let _rc: int32 = nlbClockGettime(6, ts)
+    return ts[0] * int64(1000000000) + ts[1]
+
+fn nlbAppendByte(buf: var uint8[64], pos: var int32, b: int32) =
+    if pos < 64:
+        buf[pos] = uint8(b & 255)
+        pos = pos + 1
+
+fn nlbAppendU64(buf: var uint8[64], pos: var int32, v: uint64) =
+    var digits: uint8[24]
+    var n: int32
+    var cur: uint64 = v
+    if cur == uint64(0):
+        nlbAppendByte(buf, pos, 48)
+        return
+    while cur > uint64(0) && n < 24:
+        let q: uint64 = cur / uint64(10)
+        let r: uint64 = cur - q * uint64(10)
+        digits[n] = uint8(48 + int32(r))
+        n = n + 1
+        cur = q
+    var i: int32 = n - 1
+    while i >= 0:
+        nlbAppendByte(buf, pos, int32(digits[i]))
+        i = i - 1
+
+fn nlbWriteMetric(c0: int32, c1: int32, c2: int32, val: uint64) =
+    var out: uint8[64]
+    var pos: int32
+    nlbAppendByte(out, pos, c0)
+    nlbAppendByte(out, pos, c1)
+    nlbAppendByte(out, pos, c2)
+    nlbAppendByte(out, pos, 61)
+    nlbAppendU64(out, pos, val)
+    nlbAppendByte(out, pos, 10)
+    let _w: int64 = nlbWriteFd(1, out, int64(pos))
+
+fn clbg_bt_build(poolTop: var int32, depth: int32): int32 =
+    let root: int32 = poolTop
+    var next: int32 = poolTop + 1
+    var stkNode: int32[64]
+    var stkDepth: int32[64]
+    stkNode[0] = root
+    stkDepth[0] = depth
+    var sp: int32 = 1
+    while sp > 0:
+        sp = sp - 1
+        let node: int32 = stkNode[sp]
+        let d: int32 = stkDepth[sp]
+        if d <= 0:
+            btLeft[node] = 0 - 1
+            btRight[node] = 0 - 1
+        else:
+            let l: int32 = next
+            let r: int32 = next + 1
+            next = next + 2
+            btLeft[node] = l
+            btRight[node] = r
+            stkNode[sp] = r
+            stkDepth[sp] = d - 1
+            sp = sp + 1
+            stkNode[sp] = l
+            stkDepth[sp] = d - 1
+            sp = sp + 1
+    poolTop = next
+    return root
+
+fn clbg_bt_check(root: int32): int32 =
+    var stk: int32[64]
+    stk[0] = root
+    var sp: int32 = 1
+    var acc: int32
+    while sp > 0:
+        sp = sp - 1
+        let n: int32 = stk[sp]
+        acc = acc + 1
+        let l: int32 = btLeft[n]
+        if l >= 0:
+            stk[sp] = l
+            sp = sp + 1
+            stk[sp] = btRight[n]
+            sp = sp + 1
+    return acc
+
+fn clbg_bt_mix(h: uint64, x: uint64): uint64 =
+    var z: uint64 = h ^ (x + uint64(0x9E3779B97F4A7C15))
+    z = (z ^ (z >> 30)) * uint64(0xBF58476D1CE4E5B9)
+    z = (z ^ (z >> 27)) * uint64(0x94D049BB133111EB)
+    return z ^ (z >> 31)
+
+fn clbg_binary_trees_run(): uint64 =
+    let minDepth: int32 = 4
+    let maxDepth: int32 = 15
+    let stretchDepth: int32 = maxDepth + 1
+    var chk: uint64 = uint64(0xCBF29CE484222325)
+    var poolTop: int32
+    let stretchRoot: int32 = clbg_bt_build(poolTop, stretchDepth)
+    let stretchChk: int32 = clbg_bt_check(stretchRoot)
+    chk = clbg_bt_mix(chk, uint64(stretchChk))
+    poolTop = 0
+    let longRoot: int32 = clbg_bt_build(poolTop, maxDepth)
+    let longBase: int32 = poolTop
+    var depth: int32 = minDepth
+    while depth <= maxDepth:
+        let iterations: int32 = 1 << (maxDepth - depth + minDepth)
+        var checkSum: int32
+        var it: int32
+        while it < iterations:
+            poolTop = longBase
+            let r: int32 = clbg_bt_build(poolTop, depth)
+            checkSum = checkSum + clbg_bt_check(r)
+            it = it + 1
+        chk = clbg_bt_mix(chk, (uint64(iterations) << 32) | uint64(uint32(checkSum)))
+        depth = depth + 2
+    let longChk: int32 = clbg_bt_check(longRoot)
+    chk = clbg_bt_mix(chk, uint64(longChk))
+    return chk
+
+fn main(): int32 =
+    let t0: int64 = nlbMonoNs()
+    let chk: uint64 = clbg_binary_trees_run()
+    let dt: uint64 = uint64(nlbMonoNs() - t0)
+    nlbWriteMetric(67, 72, 75, chk)
+    nlbWriteMetric(78, 83, 95, dt)
+    return 0

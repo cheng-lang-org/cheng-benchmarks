@@ -1,0 +1,401 @@
+# Macro-benchmark 2: HTTP/1.1 request parser + FIPS 180-4 SHA-256 digest.
+
+@importc("write")
+fn mbhWriteFd(fd: int32, buf: var uint8[64], n: int64): int64
+@importc("clock_gettime")
+fn mbhClockGettime(clkId: int32, ts: var int64[2]): int32
+
+fn mbhMonoNs(): int64 =
+    var ts: int64[2]
+    let _rc: int32 = mbhClockGettime(6, ts)
+    return ts[0] * int64(1000000000) + ts[1]
+
+fn mbhAppendByte(buf: var uint8[64], pos: var int32, b: int32) =
+    if pos < 64:
+        buf[pos] = uint8(b & 255)
+        pos = pos + 1
+
+fn mbhAppendU64(buf: var uint8[64], pos: var int32, v: uint64) =
+    var digits: uint8[24]
+    var n: int32
+    var cur: uint64 = v
+    if cur == uint64(0):
+        mbhAppendByte(buf, pos, 48)
+        return
+    while cur > uint64(0) && n < 24:
+        let q: uint64 = cur / uint64(10)
+        let r: uint64 = cur - q * uint64(10)
+        digits[n] = uint8(48 + int32(r))
+        n = n + 1
+        cur = q
+    var i: int32 = n - 1
+    while i >= 0:
+        mbhAppendByte(buf, pos, int32(digits[i]))
+        i = i - 1
+
+fn mbhWriteMetric(c0: int32, c1: int32, c2: int32, val: uint64) =
+    var out: uint8[64]
+    var pos: int32
+    mbhAppendByte(out, pos, c0)
+    mbhAppendByte(out, pos, c1)
+    mbhAppendByte(out, pos, c2)
+    mbhAppendByte(out, pos, 61)
+    mbhAppendU64(out, pos, val)
+    mbhAppendByte(out, pos, 10)
+    let _w: int64 = mbhWriteFd(1, out, int64(pos))
+
+type HttpReq = object
+    methodCode: int32
+    pathOff: int32
+    pathLen: int32
+    headerCount: int32
+    contentLength: int32
+    hostHash: uint64
+    authHash: uint64
+    headerHash: uint64
+    bodyOff: int32
+    bodyLen: int32
+    keepAlive: bool
+    valid: bool
+
+type Sha256Ctx = object
+    state: uint64[8]
+    blk: uint8[64]
+    blkLen: int32
+    totalLen: uint64
+    k: uint64[64]
+    w: uint64[64]
+
+fn mbhEmitB(buf: var uint8[2048], pos: var int32, b: int32) =
+    if pos < 2048:
+        buf[pos] = uint8(b & 255)
+        pos = pos + 1
+
+fn mbhEmit4(buf: var uint8[2048], pos: var int32, a: int32, b: int32, c: int32, d: int32) =
+    mbhEmitB(buf, pos, a)
+    mbhEmitB(buf, pos, b)
+    mbhEmitB(buf, pos, c)
+    mbhEmitB(buf, pos, d)
+
+fn mbhEmitDec(buf: var uint8[2048], pos: var int32, v: int32) =
+    var digits: uint8[16]
+    var n: int32
+    var cur: int32 = v
+    if cur == 0:
+        mbhEmitB(buf, pos, 48)
+        return
+    while cur > 0 && n < 16:
+        let q: int32 = cur / 10
+        let r: int32 = cur - q * 10
+        digits[n] = uint8(48 + r)
+        n = n + 1
+        cur = q
+    var i: int32 = n - 1
+    while i >= 0:
+        mbhEmitB(buf, pos, int32(digits[i]))
+        i = i - 1
+
+fn mbhBuildRequest(buf: var uint8[2048], seed: uint32): int32 =
+    var p: int32
+    var s: uint32 = seed
+    let m: int32 = int32(s & uint32(3))
+    if m == 0:
+        mbhEmit4(buf, p, 71, 69, 84, 32)
+    elif m == 1:
+        mbhEmit4(buf, p, 80, 79, 83, 84)
+        mbhEmitB(buf, p, 32)
+    elif m == 2:
+        mbhEmit4(buf, p, 80, 85, 84, 32)
+    else:
+        mbhEmit4(buf, p, 68, 69, 76, 69)
+        mbhEmitB(buf, p, 84)
+        mbhEmitB(buf, p, 69)
+        mbhEmitB(buf, p, 32)
+    # /api/v2/items/<id>?r=<r> HTTP/1.1\r\n
+    mbhEmit4(buf, p, 47, 97, 112, 105)
+    mbhEmit4(buf, p, 47, 118, 50, 47)
+    mbhEmit4(buf, p, 105, 116, 101, 109)
+    mbhEmitB(buf, p, 47)
+    s = s * uint32(1664525) + uint32(1013904223)
+    mbhEmitDec(buf, p, int32((s >> uint32(16)) & uint32(4095)))
+    mbhEmit4(buf, p, 63, 114, 61, 48 + int32(s & uint32(7)))
+    mbhEmit4(buf, p, 32, 72, 84, 84)
+    mbhEmit4(buf, p, 80, 47, 49, 46)
+    mbhEmitB(buf, p, 49)
+    mbhEmitB(buf, p, 13)
+    mbhEmitB(buf, p, 10)
+    # Host: edge-0X.net\r\n
+    mbhEmit4(buf, p, 72, 111, 115, 116)
+    mbhEmit4(buf, p, 58, 32, 101, 100)
+    mbhEmit4(buf, p, 103, 101, 45, 48 + int32((s >> uint32(8)) & uint32(7)))
+    mbhEmit4(buf, p, 46, 110, 101, 116)
+    mbhEmitB(buf, p, 13)
+    mbhEmitB(buf, p, 10)
+    # Authorization: Bearer tok_XXXX\r\n
+    mbhEmit4(buf, p, 65, 117, 116, 104)
+    mbhEmit4(buf, p, 111, 114, 105, 122)
+    mbhEmit4(buf, p, 97, 116, 105, 111)
+    mbhEmit4(buf, p, 110, 58, 32, 66)
+    mbhEmit4(buf, p, 101, 97, 114, 101)
+    mbhEmit4(buf, p, 114, 32, 116, 111)
+    mbhEmitB(buf, p, 107)
+    mbhEmitB(buf, p, 95)
+    mbhEmitDec(buf, p, int32(s & uint32(65535)))
+    mbhEmitB(buf, p, 13)
+    mbhEmitB(buf, p, 10)
+    # Connection: keep-alive / close\r\n
+    mbhEmit4(buf, p, 67, 111, 110, 110)
+    mbhEmit4(buf, p, 101, 99, 116, 105)
+    mbhEmit4(buf, p, 111, 110, 58, 32)
+    if (s & uint32(16)) == uint32(0):
+        mbhEmit4(buf, p, 107, 101, 101, 112)
+        mbhEmit4(buf, p, 45, 97, 108, 105)
+        mbhEmitB(buf, p, 118)
+        mbhEmitB(buf, p, 101)
+    else:
+        mbhEmit4(buf, p, 99, 108, 111, 115)
+        mbhEmitB(buf, p, 101)
+    mbhEmitB(buf, p, 13)
+    mbhEmitB(buf, p, 10)
+    # Content-Length: <bodyLen>\r\n
+    s = s * uint32(1664525) + uint32(1013904223)
+    let bodyLen: int32 = 256 + int32((s >> uint32(20)) & uint32(511))
+    mbhEmit4(buf, p, 67, 111, 110, 116)
+    mbhEmit4(buf, p, 101, 110, 116, 45)
+    mbhEmit4(buf, p, 76, 101, 110, 103)
+    mbhEmit4(buf, p, 116, 104, 58, 32)
+    mbhEmitDec(buf, p, bodyLen)
+    mbhEmitB(buf, p, 13)
+    mbhEmitB(buf, p, 10)
+    # Blank line
+    mbhEmitB(buf, p, 13)
+    mbhEmitB(buf, p, 10)
+    # Body
+    for i in 0..<bodyLen:
+        s = s * uint32(1664525) + uint32(1013904223)
+        mbhEmitB(buf, p, int32((s >> uint32(24)) & uint32(255)))
+    return p
+
+fn mbhToLower(c: int32): int32 =
+    if c >= 65 && c <= 90:
+        return c + 32
+    return c
+
+fn mbhHashRangeCi(buf: var uint8[2048], off: int32, n: int32): uint64 =
+    var h: uint64 = uint64(2166136261)
+    for i in 0..<n:
+        h = (h ^ uint64(mbhToLower(int32(buf[off + i])))) * uint64(16777619)
+    return h
+
+fn mbhHashRange(buf: var uint8[2048], off: int32, n: int32): uint64 =
+    var h: uint64 = uint64(2166136261)
+    for i in 0..<n:
+        h = (h ^ uint64(buf[off + i])) * uint64(16777619)
+    return h
+
+fn mbhParseHttp(buf: var uint8[2048], n: int32, req: var HttpReq) =
+    req.methodCode = 0
+    req.pathOff = 0
+    req.pathLen = 0
+    req.headerCount = 0
+    req.contentLength = 0
+    req.hostHash = uint64(0)
+    req.authHash = uint64(0)
+    req.headerHash = uint64(14695981039346656037)
+    req.bodyOff = 0
+    req.bodyLen = 0
+    req.keepAlive = false
+    req.valid = false
+    var pos: int32
+    let mStart: int32 = pos
+    while pos < n && int32(buf[pos]) != 32:
+        pos = pos + 1
+    let mLen: int32 = pos - mStart
+    if mLen == 3 && int32(buf[mStart]) == 71:
+        req.methodCode = 1
+    elif mLen == 4 && int32(buf[mStart]) == 80:
+        req.methodCode = 2
+    elif mLen == 3 && int32(buf[mStart]) == 80:
+        req.methodCode = 3
+    elif mLen == 6 && int32(buf[mStart]) == 68:
+        req.methodCode = 4
+    if pos >= n:
+        return
+    pos = pos + 1
+    req.pathOff = pos
+    while pos < n && int32(buf[pos]) != 32:
+        pos = pos + 1
+    req.pathLen = pos - req.pathOff
+    while pos < n && int32(buf[pos]) != 10:
+        pos = pos + 1
+    if pos < n:
+        pos = pos + 1
+    while pos < n:
+        if pos + 1 < n && int32(buf[pos]) == 13 && int32(buf[pos + 1]) == 10:
+            pos = pos + 2
+            break
+        let kOff: int32 = pos
+        while pos < n && int32(buf[pos]) != 58 && int32(buf[pos]) != 13:
+            pos = pos + 1
+        let kLen: int32 = pos - kOff
+        if pos < n && int32(buf[pos]) == 58:
+            pos = pos + 1
+        while pos < n && (int32(buf[pos]) == 32 || int32(buf[pos]) == 9):
+            pos = pos + 1
+        let vOff: int32 = pos
+        while pos < n && int32(buf[pos]) != 13 && int32(buf[pos]) != 10:
+            pos = pos + 1
+        let vLen: int32 = pos - vOff
+        if pos + 1 < n && int32(buf[pos]) == 13 && int32(buf[pos + 1]) == 10:
+            pos = pos + 2
+        elif pos < n && int32(buf[pos]) == 10:
+            pos = pos + 1
+        let kh: uint64 = mbhHashRangeCi(buf, kOff, kLen)
+        let vh: uint64 = mbhHashRange(buf, vOff, vLen)
+        req.headerCount = req.headerCount + 1
+        req.headerHash = (req.headerHash ^ kh ^ vh) * uint64(1099511628211)
+        if kLen == 4 && mbhToLower(int32(buf[kOff])) == 104:
+            req.hostHash = vh
+        elif kLen == 13 && mbhToLower(int32(buf[kOff])) == 97:
+            req.authHash = vh
+        elif kLen == 10 && mbhToLower(int32(buf[kOff])) == 99:
+            if vLen >= 4 && mbhToLower(int32(buf[vOff])) == 107:
+                req.keepAlive = true
+        elif kLen == 14 && mbhToLower(int32(buf[kOff])) == 99:
+            var cl: int32
+            for j in 0..<vLen:
+                let d: int32 = int32(buf[vOff + j])
+                if d >= 48 && d <= 57:
+                    cl = cl * 10 + (d - 48)
+            req.contentLength = cl
+    req.bodyOff = pos
+    if pos + req.contentLength <= n:
+        req.bodyLen = req.contentLength
+        req.valid = true
+
+fn mbhRotr32(x: uint64, n: uint64): uint64 =
+    let m: uint64 = x & uint64(0xffffffff)
+    return ((m >> n) | (m << (uint64(32) - n))) & uint64(0xffffffff)
+
+fn mbhSha256InitK(ctx: var Sha256Ctx) =
+    ctx.k[0] = uint64(0x428a2f98); ctx.k[1] = uint64(0x71374491); ctx.k[2] = uint64(0xb5c0fbcf); ctx.k[3] = uint64(0xe9b5dba5)
+    ctx.k[4] = uint64(0x3956c25b); ctx.k[5] = uint64(0x59f111f1); ctx.k[6] = uint64(0x923f82a4); ctx.k[7] = uint64(0xab1c5ed5)
+    ctx.k[8] = uint64(0xd807aa98); ctx.k[9] = uint64(0x12835b01); ctx.k[10] = uint64(0x243185be); ctx.k[11] = uint64(0x550c7dc3)
+    ctx.k[12] = uint64(0x72be5d74); ctx.k[13] = uint64(0x80deb1fe); ctx.k[14] = uint64(0x9bdc06a7); ctx.k[15] = uint64(0xc19bf174)
+    ctx.k[16] = uint64(0xe49b69c1); ctx.k[17] = uint64(0xefbe4786); ctx.k[18] = uint64(0x0fc19dc6); ctx.k[19] = uint64(0x240ca1cc)
+    ctx.k[20] = uint64(0x2de92c6f); ctx.k[21] = uint64(0x4a7484aa); ctx.k[22] = uint64(0x5cb0a9dc); ctx.k[23] = uint64(0x76f988da)
+    ctx.k[24] = uint64(0x983e5152); ctx.k[25] = uint64(0xa831c66d); ctx.k[26] = uint64(0xb00327c8); ctx.k[27] = uint64(0xbf597fc7)
+    ctx.k[28] = uint64(0xc6e00bf3); ctx.k[29] = uint64(0xd5a79147); ctx.k[30] = uint64(0x06ca6351); ctx.k[31] = uint64(0x14292967)
+    ctx.k[32] = uint64(0x27b70a85); ctx.k[33] = uint64(0x2e1b2138); ctx.k[34] = uint64(0x4d2c6dfc); ctx.k[35] = uint64(0x53380d13)
+    ctx.k[36] = uint64(0x650a7354); ctx.k[37] = uint64(0x766a0abb); ctx.k[38] = uint64(0x81c2c92e); ctx.k[39] = uint64(0x92722c85)
+    ctx.k[40] = uint64(0xa2bfe8a1); ctx.k[41] = uint64(0xa81a664b); ctx.k[42] = uint64(0xc24b8b70); ctx.k[43] = uint64(0xc76c51a3)
+    ctx.k[44] = uint64(0xd192e819); ctx.k[45] = uint64(0xd6990624); ctx.k[46] = uint64(0xf40e3585); ctx.k[47] = uint64(0x106aa070)
+    ctx.k[48] = uint64(0x19a4c116); ctx.k[49] = uint64(0x1e376c08); ctx.k[50] = uint64(0x2748774c); ctx.k[51] = uint64(0x34b0bcb5)
+    ctx.k[52] = uint64(0x391c0cb3); ctx.k[53] = uint64(0x4ed8aa4a); ctx.k[54] = uint64(0x5b9cca4f); ctx.k[55] = uint64(0x682e6ff3)
+    ctx.k[56] = uint64(0x748f82ee); ctx.k[57] = uint64(0x78a5636f); ctx.k[58] = uint64(0x84c87814); ctx.k[59] = uint64(0x8cc70208)
+    ctx.k[60] = uint64(0x90befffa); ctx.k[61] = uint64(0xa4506ceb); ctx.k[62] = uint64(0xbef9a3f7); ctx.k[63] = uint64(0xc67178f2)
+
+fn mbhSha256Reset(ctx: var Sha256Ctx) =
+    ctx.state[0] = uint64(0x6a09e667)
+    ctx.state[1] = uint64(0xbb67ae85)
+    ctx.state[2] = uint64(0x3c6ef372)
+    ctx.state[3] = uint64(0xa54ff53a)
+    ctx.state[4] = uint64(0x510e527f)
+    ctx.state[5] = uint64(0x9b05688c)
+    ctx.state[6] = uint64(0x1f83d9ab)
+    ctx.state[7] = uint64(0x5be0cd19)
+    ctx.blkLen = 0
+    ctx.totalLen = uint64(0)
+
+fn mbhSha256Compress(ctx: var Sha256Ctx) =
+    let mask32: uint64 = uint64(0xffffffff)
+    for i in 0..<16:
+        let j: int32 = i * 4
+        ctx.w[i] = (uint64(ctx.blk[j]) << uint64(24)) | (uint64(ctx.blk[j + 1]) << uint64(16)) | (uint64(ctx.blk[j + 2]) << uint64(8)) | uint64(ctx.blk[j + 3])
+    for i in 16..<64:
+        let s0: uint64 = mbhRotr32(ctx.w[i - 15], uint64(7)) ^ mbhRotr32(ctx.w[i - 15], uint64(18)) ^ (ctx.w[i - 15] >> uint64(3))
+        let s1: uint64 = mbhRotr32(ctx.w[i - 2], uint64(17)) ^ mbhRotr32(ctx.w[i - 2], uint64(19)) ^ (ctx.w[i - 2] >> uint64(10))
+        ctx.w[i] = (ctx.w[i - 16] + s0 + ctx.w[i - 7] + s1) & mask32
+    var a: uint64 = ctx.state[0]
+    var b: uint64 = ctx.state[1]
+    var c: uint64 = ctx.state[2]
+    var d: uint64 = ctx.state[3]
+    var e: uint64 = ctx.state[4]
+    var f: uint64 = ctx.state[5]
+    var g: uint64 = ctx.state[6]
+    var h: uint64 = ctx.state[7]
+    for i in 0..<64:
+        let s1: uint64 = mbhRotr32(e, uint64(6)) ^ mbhRotr32(e, uint64(11)) ^ mbhRotr32(e, uint64(25))
+        let ch: uint64 = (e & f) ^ ((e ^ mask32) & g)
+        let temp1: uint64 = (h + s1 + ch + ctx.k[i] + ctx.w[i]) & mask32
+        let s0: uint64 = mbhRotr32(a, uint64(2)) ^ mbhRotr32(a, uint64(13)) ^ mbhRotr32(a, uint64(22))
+        let maj: uint64 = (a & b) ^ (a & c) ^ (b & c)
+        let temp2: uint64 = (s0 + maj) & mask32
+        h = g
+        g = f
+        f = e
+        e = (d + temp1) & mask32
+        d = c
+        c = b
+        b = a
+        a = (temp1 + temp2) & mask32
+    ctx.state[0] = (ctx.state[0] + a) & mask32
+    ctx.state[1] = (ctx.state[1] + b) & mask32
+    ctx.state[2] = (ctx.state[2] + c) & mask32
+    ctx.state[3] = (ctx.state[3] + d) & mask32
+    ctx.state[4] = (ctx.state[4] + e) & mask32
+    ctx.state[5] = (ctx.state[5] + f) & mask32
+    ctx.state[6] = (ctx.state[6] + g) & mask32
+    ctx.state[7] = (ctx.state[7] + h) & mask32
+
+fn mbhSha256UpdateByte(ctx: var Sha256Ctx, b: uint8) =
+    ctx.blk[ctx.blkLen] = b
+    ctx.blkLen = ctx.blkLen + 1
+    ctx.totalLen = ctx.totalLen + uint64(1)
+    if ctx.blkLen == 64:
+        mbhSha256Compress(ctx)
+        ctx.blkLen = 0
+
+fn mbhSha256UpdateRange(ctx: var Sha256Ctx, buf: var uint8[2048], off: int32, n: int32) =
+    for i in 0..<n:
+        mbhSha256UpdateByte(ctx, buf[off + i])
+
+fn mbhSha256Final(ctx: var Sha256Ctx): uint64 =
+    let totalBits: uint64 = ctx.totalLen * uint64(8)
+    mbhSha256UpdateByte(ctx, uint8(0x80))
+    for _pad in 0..<64:
+        if ctx.blkLen == 56:
+            break
+        mbhSha256UpdateByte(ctx, uint8(0))
+    for i in 0..<8:
+        let shift: uint64 = uint64((7 - i) * 8)
+        ctx.blk[56 + i] = uint8((totalBits >> shift) & uint64(255))
+    mbhSha256Compress(ctx)
+    let lo: uint64 = (uint64(ctx.state[0]) << uint64(32)) | uint64(ctx.state[1])
+    let hi: uint64 = (uint64(ctx.state[6]) << uint64(32)) | uint64(ctx.state[7])
+    return lo ^ (hi * uint64(1099511628211))
+
+fn main(): int32 =
+    var buf: uint8[2048]
+    var req: HttpReq
+    var ctx: Sha256Ctx
+    mbhSha256InitK(ctx)
+    let iters: int32 = 2000
+    var chk: uint64
+    let t0: int64 = mbhMonoNs()
+    for it in 0..<iters:
+        let n: int32 = mbhBuildRequest(buf, uint32(0x2468ACE1) + uint32(it * 65537))
+        mbhParseHttp(buf, n, req)
+        mbhSha256Reset(ctx)
+        mbhSha256UpdateByte(ctx, uint8(req.methodCode))
+        mbhSha256UpdateRange(ctx, buf, req.pathOff, req.pathLen)
+        mbhSha256UpdateRange(ctx, buf, req.bodyOff, req.bodyLen)
+        let dig: uint64 = mbhSha256Final(ctx)
+        var ka: uint64
+        if req.keepAlive:
+            ka = uint64(1)
+        chk = chk ^ dig ^ req.hostHash ^ req.authHash ^ req.headerHash ^ (ka << uint64(3)) ^ uint64(req.headerCount)
+    let dt: uint64 = uint64(mbhMonoNs() - t0)
+    mbhWriteMetric(67, 72, 75, chk)
+    mbhWriteMetric(78, 83, 95, dt)
+    return 0

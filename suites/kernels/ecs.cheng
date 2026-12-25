@@ -1,0 +1,93 @@
+# Fair non-name-matched benchmark 5: Struct/accessor-heavy ECS physics loop.
+
+@importc("write")
+fn nlbWriteFd(fd: int32, buf: var uint8[64], n: int64): int64
+@importc("clock_gettime")
+fn nlbClockGettime(clkId: int32, ts: var int64[2]): int32
+
+fn nlbMonoNs(): int64 =
+    var ts: int64[2]
+    let _rc: int32 = nlbClockGettime(6, ts)
+    return ts[0] * int64(1000000000) + ts[1]
+
+type NlbEntity = object
+    px: int64
+    py: int64
+    vx: int64
+    vy: int64
+    mass: int32
+    flags: int32
+
+fn nlbAppendByte(buf: var uint8[64], pos: var int32, b: int32) =
+    if pos < 64:
+        buf[pos] = uint8(b & 255)
+        pos = pos + 1
+
+fn nlbAppendU64(buf: var uint8[64], pos: var int32, v: uint64) =
+    var digits: uint8[24]
+    var n: int32
+    var cur: uint64 = v
+    if cur == uint64(0):
+        nlbAppendByte(buf, pos, 48)
+        return
+    while cur > uint64(0) && n < 24:
+        let q: uint64 = cur / uint64(10)
+        let r: uint64 = cur - q * uint64(10)
+        digits[n] = uint8(48 + int32(r))
+        n = n + 1
+        cur = q
+    var i: int32 = n - 1
+    while i >= 0:
+        nlbAppendByte(buf, pos, int32(digits[i]))
+        i = i - 1
+
+fn nlbWriteMetric(c0: int32, c1: int32, c2: int32, val: uint64) =
+    var out: uint8[64]
+    var pos: int32
+    nlbAppendByte(out, pos, c0)
+    nlbAppendByte(out, pos, c1)
+    nlbAppendByte(out, pos, c2)
+    nlbAppendByte(out, pos, 61)
+    nlbAppendU64(out, pos, val)
+    nlbAppendByte(out, pos, 10)
+    let _w: int64 = nlbWriteFd(1, out, int64(pos))
+
+fn nlb_q7x_ecs_tick(e: var NlbEntity, drag: int64) =
+    if (e.flags & 1) == 0:
+        return
+    e.px = e.px + e.vx
+    e.py = e.py + e.vy
+    if e.px > int64(100000) || e.px < int64(-100000):
+        e.vx = int64(0) - e.vx
+    if e.py > int64(100000) || e.py < int64(-100000):
+        e.vy = int64(0) - e.vy
+    e.vx = e.vx - (e.vx / drag) + int64(e.mass & 3)
+    e.vy = e.vy - (e.vy / drag) - int64((e.mass >> 2) & 3)
+
+fn nlb_q7x_ecs_hash(e: NlbEntity): uint64 =
+    return uint64(e.px * int64(1315423911)) ^ uint64(e.py * int64(2654435761)) ^ uint64(e.vx + e.vy)
+
+fn main(): int32 =
+    var ents: NlbEntity[512]
+    for i in 0..<512:
+        ents[i] = NlbEntity(
+            px: int64(i * 17),
+            py: int64(i * 31 - 4000),
+            vx: int64((i & 15) - 7),
+            vy: int64(((i >> 4) & 15) - 8),
+            mass: (i & 31) + 1,
+            flags: 1 + (i & 3)
+        )
+    let ticks: int32 = 2000
+    let t0: int64 = nlbMonoNs()
+    for t in 0..<ticks:
+        let drag: int64 = int64(16 + (t & 7))
+        for i in 0..<512:
+            nlb_q7x_ecs_tick(ents[i], drag)
+    let dt: uint64 = uint64(nlbMonoNs() - t0)
+    var chk: uint64
+    for i in 0..<512:
+        chk = chk ^ nlb_q7x_ecs_hash(ents[i])
+    nlbWriteMetric(67, 72, 75, chk)
+    nlbWriteMetric(78, 83, 95, dt)
+    return 0

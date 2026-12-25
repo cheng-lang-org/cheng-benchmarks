@@ -1,0 +1,75 @@
+# Fair non-name-matched benchmark 4: FNV-1a + bitwise CRC32 (non-whitelisted).
+
+@importc("write")
+fn nlbWriteFd(fd: int32, buf: var uint8[64], n: int64): int64
+@importc("clock_gettime")
+fn nlbClockGettime(clkId: int32, ts: var int64[2]): int32
+
+fn nlbMonoNs(): int64 =
+    var ts: int64[2]
+    let _rc: int32 = nlbClockGettime(6, ts)
+    return ts[0] * int64(1000000000) + ts[1]
+
+fn nlbAppendByte(buf: var uint8[64], pos: var int32, b: int32) =
+    if pos < 64:
+        buf[pos] = uint8(b & 255)
+        pos = pos + 1
+
+fn nlbAppendU64(buf: var uint8[64], pos: var int32, v: uint64) =
+    var digits: uint8[24]
+    var n: int32
+    var cur: uint64 = v
+    if cur == uint64(0):
+        nlbAppendByte(buf, pos, 48)
+        return
+    while cur > uint64(0) && n < 24:
+        let q: uint64 = cur / uint64(10)
+        let r: uint64 = cur - q * uint64(10)
+        digits[n] = uint8(48 + int32(r))
+        n = n + 1
+        cur = q
+    var i: int32 = n - 1
+    while i >= 0:
+        nlbAppendByte(buf, pos, int32(digits[i]))
+        i = i - 1
+
+fn nlbWriteMetric(c0: int32, c1: int32, c2: int32, val: uint64) =
+    var out: uint8[64]
+    var pos: int32
+    nlbAppendByte(out, pos, c0)
+    nlbAppendByte(out, pos, c1)
+    nlbAppendByte(out, pos, c2)
+    nlbAppendByte(out, pos, 61)
+    nlbAppendU64(out, pos, val)
+    nlbAppendByte(out, pos, 10)
+    let _w: int64 = nlbWriteFd(1, out, int64(pos))
+
+fn nlb_q7x_fnv_crc(buf: var uint8[1024], n: int32): uint64 =
+    var fnv: uint64 = uint64(0x4BF29CE484222325)
+    var crc: uint64 = uint64(0x7FFFFFFF)
+    for i in 0..<n:
+        let b: uint64 = uint64(buf[i])
+        fnv = (fnv ^ b) * uint64(1099511628211)
+        crc = crc ^ b
+        for bit in 0..<8:
+            if (crc & uint64(1)) != uint64(0):
+                crc = (crc >> uint64(1)) ^ uint64(0xEDB88320)
+            else:
+                crc = crc >> uint64(1)
+    crc = crc ^ uint64(0x7FFFFFFF)
+    return fnv ^ (crc << uint64(32))
+
+fn main(): int32 =
+    var buf: uint8[1024]
+    for i in 0..<1024:
+        buf[i] = uint8((i * 37 + 13) & 255)
+    let iters: int32 = 2000
+    var chk: uint64
+    let t0: int64 = nlbMonoNs()
+    for it in 0..<iters:
+        buf[it & 1023] = uint8((it * 19 + 7) & 255)
+        chk = chk ^ nlb_q7x_fnv_crc(buf, 1024)
+    let dt: uint64 = uint64(nlbMonoNs() - t0)
+    nlbWriteMetric(67, 72, 75, chk)
+    nlbWriteMetric(78, 83, 95, dt)
+    return 0

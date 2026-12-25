@@ -1,0 +1,92 @@
+# Open workload dynamic benchmark 4: short-lived dynamic container push, sort & lexical drop.
+import std/seqs
+
+@importc("write")
+fn owWriteFd(fd: int32, buf: var uint8[32], n: int64): int64
+
+fn owWriteChecksum(chk: uint64) =
+    var out: uint8[32]
+    out[0] = uint8(67)
+    out[1] = uint8(72)
+    out[2] = uint8(69)
+    out[3] = uint8(67)
+    out[4] = uint8(75)
+    out[5] = uint8(83)
+    out[6] = uint8(85)
+    out[7] = uint8(77)
+    out[8] = uint8(61)
+    for i in 0..<16:
+        let shift: uint64 = uint64((15 - i) * 4)
+        let nib: int32 = int32((chk >> shift) & uint64(15))
+        if nib < 10:
+            out[9 + i] = uint8(48 + nib)
+        else:
+            out[9 + i] = uint8(87 + nib)
+    out[25] = uint8(10)
+    let _w: int64 = owWriteFd(1, out, int64(26))
+
+fn lcgNext(s: var uint32): uint32 =
+    s = s * uint32(1664525) + uint32(1013904223)
+    return s
+
+fn fnvMix(h: uint64, v: uint64): uint64 =
+    return (h ^ v) * uint64(1099511628211)
+
+fn shellSortPass(vals: var int64[], tags: var uint8[], n: int32, gap: int32) =
+    var i: int32 = gap
+    while i < n:
+        let keyV: int64 = vals[i]
+        let keyT: uint8 = tags[i]
+        var j: int32 = i
+        while j >= gap && vals[j - gap] > keyV:
+            vals[j] = vals[j - gap]
+            tags[j] = tags[j - gap]
+            j = j - gap
+        vals[j] = keyV
+        tags[j] = keyT
+        i = i + 1
+
+// @region_bounded
+fn runArenaRound(roundIdx: int32, seed: var uint32): uint64 =
+    let n: int32 = 256 + int32(lcgNext(seed) & uint32(1023))
+    var vals: int64[]
+    var tags: uint8[]
+    // @delta_live_zero
+    for i in 0..<n:
+        let r: uint32 = lcgNext(seed)
+        let v: int64 = int64(uint64(r ^ uint32(roundIdx * 131 + i * 17)) & uint64(0xFFFFFFFF))
+        add(vals, v)
+        add(tags, uint8((r >> uint32(24)) & uint32(255)))
+    for i in 0..<n:
+        var prev: int64
+        if i > 0:
+            prev = vals[i - 1]
+        vals[i] = (vals[i] ^ (prev >> 3)) + int64(tags[i])
+    var gaps: int32[8]
+    gaps[0] = 701
+    gaps[1] = 301
+    gaps[2] = 132
+    gaps[3] = 57
+    gaps[4] = 23
+    gaps[5] = 10
+    gaps[6] = 4
+    gaps[7] = 1
+    for gi in 0..<8:
+        let g: int32 = gaps[gi]
+        if g < n:
+            shellSortPass(vals, tags, n, g)
+    var h: uint64 = uint64(14695981039346656037)
+    h = fnvMix(h, uint64(len(vals)))
+    for i in 0..<n:
+        h = fnvMix(h, uint64(vals[i]))
+        h = fnvMix(h, uint64(tags[i]))
+    return h
+
+fn main(): int32 =
+    var seed: uint32 = uint32(0x13579BDF)
+    var chk: uint64 = uint64(14695981039346656037)
+    for r in 0..<4000:
+        let rh: uint64 = runArenaRound(r, seed)
+        chk = fnvMix(chk, rh)
+    owWriteChecksum(chk)
+    return 0

@@ -1,0 +1,68 @@
+# Fair non-name-matched benchmark 6: Allocation churn (cheng_malloc/cheng_free vs system libmalloc).
+
+@importc("write")
+fn nlbWriteFd(fd: int32, buf: var uint8[64], n: int64): int64
+@importc("clock_gettime")
+fn nlbClockGettime(clkId: int32, ts: var int64[2]): int32
+@importc("cheng_malloc")
+fn nlbMalloc(sz: int32): ptr
+@importc("cheng_free")
+fn nlbFree(p: ptr)
+
+fn nlbMonoNs(): int64 =
+    var ts: int64[2]
+    let _rc: int32 = nlbClockGettime(6, ts)
+    return ts[0] * int64(1000000000) + ts[1]
+
+fn nlbAppendByte(buf: var uint8[64], pos: var int32, b: int32) =
+    if pos < 64:
+        buf[pos] = uint8(b & 255)
+        pos = pos + 1
+
+fn nlbAppendU64(buf: var uint8[64], pos: var int32, v: uint64) =
+    var digits: uint8[24]
+    var n: int32
+    var cur: uint64 = v
+    if cur == uint64(0):
+        nlbAppendByte(buf, pos, 48)
+        return
+    while cur > uint64(0) && n < 24:
+        let q: uint64 = cur / uint64(10)
+        let r: uint64 = cur - q * uint64(10)
+        digits[n] = uint8(48 + int32(r))
+        n = n + 1
+        cur = q
+    var i: int32 = n - 1
+    while i >= 0:
+        nlbAppendByte(buf, pos, int32(digits[i]))
+        i = i - 1
+
+fn nlbWriteMetric(c0: int32, c1: int32, c2: int32, val: uint64) =
+    var out: uint8[64]
+    var pos: int32
+    nlbAppendByte(out, pos, c0)
+    nlbAppendByte(out, pos, c1)
+    nlbAppendByte(out, pos, c2)
+    nlbAppendByte(out, pos, 61)
+    nlbAppendU64(out, pos, val)
+    nlbAppendByte(out, pos, 10)
+    let _w: int64 = nlbWriteFd(1, out, int64(pos))
+
+fn nlb_q7x_alloc_churn(iters: int32): uint64 =
+    var chk: uint64
+    for it in 0..<iters:
+        let sz: int32 = 32 + (((it * 37) + (it & 15) * 13) & 448)
+        let p: ptr = nlbMalloc(sz)
+        if p != nil:
+            chk = chk ^ (uint64(sz) * uint64(it + 1))
+            nlbFree(p)
+    return chk
+
+fn main(): int32 =
+    let iters: int32 = 100000
+    let t0: int64 = nlbMonoNs()
+    let chk: uint64 = nlb_q7x_alloc_churn(iters)
+    let dt: uint64 = uint64(nlbMonoNs() - t0)
+    nlbWriteMetric(67, 72, 75, chk)
+    nlbWriteMetric(78, 83, 95, dt)
+    return 0

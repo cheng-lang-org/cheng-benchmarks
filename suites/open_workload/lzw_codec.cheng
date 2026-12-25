@@ -1,0 +1,195 @@
+# Open workload benchmark 4: LZW 12-bit compress/decompress round-trip with verify.
+
+@importc("write")
+fn owWriteFd(fd: int32, buf: var uint8[32], n: int64): int64
+
+fn owWriteChecksum(chk: uint64) =
+    var out: uint8[32]
+    out[0] = uint8(67)
+    out[1] = uint8(72)
+    out[2] = uint8(69)
+    out[3] = uint8(67)
+    out[4] = uint8(75)
+    out[5] = uint8(83)
+    out[6] = uint8(85)
+    out[7] = uint8(77)
+    out[8] = uint8(61)
+    for i in 0..<16:
+        let shift: uint64 = uint64((15 - i) * 4)
+        let nib: int32 = int32((chk >> shift) & uint64(15))
+        if nib < 10:
+            out[9 + i] = uint8(48 + nib)
+        else:
+            out[9 + i] = uint8(87 + nib)
+    out[25] = uint8(10)
+    let _w: int64 = owWriteFd(1, out, int64(26))
+
+fn lcgNext(s: var uint32): uint32 =
+    s = s * uint32(1664525) + uint32(1013904223)
+    return s
+
+fn fnvMix(h: uint64, v: uint64): uint64 =
+    return (h ^ v) * uint64(1099511628211)
+
+fn appendPhrase(src: var uint8[32768], pos: var int32, p: str) =
+    let n: int32 = int32(len(p))
+    for i in 0..<n:
+        if pos >= 32768:
+            break
+        src[pos] = uint8(int32(p[i]) & 255)
+        pos = pos + 1
+
+fn buildInput(src: var uint8[32768]) =
+    var rng: uint32 = uint32(0x51A7F00D)
+    var pos: int32
+    var idx: int32
+    while pos < 32768:
+        let r: uint32 = (lcgNext(rng) >> uint32(16)) & uint32(0xFFFF)
+        let sel: int32 = int32(r & uint32(7))
+        if sel == 0:
+            appendPhrase(src, pos, "fn compute_hash(key: uint64): uint64 = return (key * 1099511628211) ^ 0x55;\n")
+        elif sel == 1:
+            appendPhrase(src, pos, "if node.dirty && node.children > 0: relayout_subtree(node, width, height)\n")
+        elif sel == 2:
+            appendPhrase(src, pos, "{\"service\":\"edge-router\",\"status\":\"healthy\",\"latency_ms\":12,\"ok\":true}\n")
+        elif sel == 3:
+            appendPhrase(src, pos, "for i in 0..<n: acc = acc + weights[i] * values[i];\n")
+        elif sel == 4:
+            appendPhrase(src, pos, "let entry = table.lookup(token); if entry >= 0: return entry;\n")
+        elif sel == 5:
+            appendPhrase(src, pos, "while head < tail: let u = queue[head]; head = head + 1;\n")
+        elif sel == 6:
+            appendPhrase(src, pos, "type Box = object\n    x: int32\n    y: int32\n    w: int32\n    h: int32\n")
+        else:
+            appendPhrase(src, pos, "return CHECKSUM_OK_2026_OPEN_WORKLOAD_BENCHMARK_SUITE;\n")
+        if (r & uint32(15)) == uint32(0) && pos + 8 < 32768:
+            src[pos] = uint8(48 + (idx % 10))
+            pos = pos + 1
+            src[pos] = uint8(uint32(97) + ((r >> uint32(4)) % uint32(26)))
+            pos = pos + 1
+            src[pos] = uint8(10)
+            pos = pos + 1
+        idx = idx + 1
+
+fn htClear(htCode: var int32[8192]) =
+    for i in 0..<8192:
+        htCode[i] = -1
+
+fn htFind(htKey: var int32[8192], htCode: var int32[8192], prefix: int32, ch: int32): int32 =
+    let key: int32 = (prefix << 8) | (ch & 255)
+    var slot: int32 = int32(((uint32(key) * uint32(2654435761)) >> uint32(19)) & uint32(8191))
+    while htCode[slot] >= 0:
+        if htKey[slot] == key:
+            return htCode[slot]
+        slot = (slot + 1) & 8191
+    return -1
+
+fn htInsert(htKey: var int32[8192], htCode: var int32[8192], prefix: int32, ch: int32, code: int32) =
+    let key: int32 = (prefix << 8) | (ch & 255)
+    var slot: int32 = int32(((uint32(key) * uint32(2654435761)) >> uint32(19)) & uint32(8191))
+    while htCode[slot] >= 0:
+        slot = (slot + 1) & 8191
+    htKey[slot] = key
+    htCode[slot] = code
+
+fn lzwCompress(src: var uint8[32768], htKey: var int32[8192], htCode: var int32[8192], out: var int32[65536]): int32 =
+    htClear(htCode)
+    var nextCode: int32 = 257
+    var outLen: int32
+    var w: int32 = int32(src[0])
+    for i in 1..<32768:
+        let c: int32 = int32(src[i])
+        let found: int32 = htFind(htKey, htCode, w, c)
+        if found >= 0:
+            w = found
+        else:
+            if outLen < 65536:
+                out[outLen] = w
+                outLen = outLen + 1
+            if nextCode < 4096:
+                htInsert(htKey, htCode, w, c, nextCode)
+                nextCode = nextCode + 1
+            else:
+                if outLen < 65536:
+                    out[outLen] = 256
+                    outLen = outLen + 1
+                htClear(htCode)
+                nextCode = 257
+            w = c
+    if outLen < 65536:
+        out[outLen] = w
+        outLen = outLen + 1
+    return outLen
+
+fn lzwDecompress(codes: var int32[65536], codeLen: int32,
+                 dictPrefix: var int32[4096], dictByte: var uint8[4096],
+                 stack: var uint8[4096], dst: var uint8[32768]): int32 =
+    var nextCode: int32 = 257
+    var outLen: int32
+    var prev: int32 = -1
+    var firstChar: int32
+    for i in 0..<codeLen:
+        let k: int32 = int32(codes[i])
+        if k == 256:
+            nextCode = 257
+            prev = -1
+            continue
+        if prev < 0:
+            firstChar = k
+            if outLen < 32768:
+                dst[outLen] = uint8(firstChar & 255)
+                outLen = outLen + 1
+            prev = k
+            continue
+        var sp: int32
+        var cur: int32 = k
+        if cur >= nextCode:
+            stack[sp] = uint8(firstChar & 255)
+            sp = sp + 1
+            cur = prev
+        while cur >= 257 && sp < 4096:
+            stack[sp] = dictByte[cur]
+            sp = sp + 1
+            cur = dictPrefix[cur]
+        firstChar = cur
+        if outLen < 32768:
+            dst[outLen] = uint8(firstChar & 255)
+            outLen = outLen + 1
+        while sp > 0:
+            sp = sp - 1
+            if outLen < 32768:
+                dst[outLen] = stack[sp]
+                outLen = outLen + 1
+        if nextCode < 4096:
+            dictPrefix[nextCode] = prev
+            dictByte[nextCode] = uint8(firstChar & 255)
+            nextCode = nextCode + 1
+        prev = k
+    return outLen
+
+fn main(): int32 =
+    var src: uint8[32768]
+    var dst: uint8[32768]
+    var codes: int32[65536]
+    var htKey: int32[8192]
+    var htCode: int32[8192]
+    var dictPrefix: int32[4096]
+    var dictByte: uint8[4096]
+    var stack: uint8[4096]
+    buildInput(src)
+    var chk: uint64 = uint64(14695981039346656037)
+    for it in 0..<40:
+        src[(it * 71) & 32767] = uint8(65 + (it % 26))
+        let clen: int32 = lzwCompress(src, htKey, htCode, codes)
+        let dlen: int32 = lzwDecompress(codes, clen, dictPrefix, dictByte, stack, dst)
+        if dlen != 32768:
+            return 1
+        var dh: uint64 = uint64(14695981039346656037)
+        for i in 0..<32768:
+            if dst[i] != src[i]:
+                return 1
+            dh = (dh ^ uint64(dst[i])) * uint64(1099511628211)
+        chk = fnvMix(chk, uint64(clen))
+        chk = fnvMix(chk, dh)
+    owWriteChecksum(chk)
+    return 0

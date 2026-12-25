@@ -1,0 +1,106 @@
+# CLBG Spectral-Norm benchmark (N=1000, 10 power iterations).
+
+@importc("write")
+fn clbgWriteFd(fd: int32, buf: var uint8[64], n: int64): int64
+@importc("clock_gettime")
+fn clbgClockGettime(clkId: int32, ts: var int64[2]): int32
+
+fn clbgMonoNs(): int64 =
+    var ts: int64[2]
+    let _rc: int32 = clbgClockGettime(6, ts)
+    return ts[0] * int64(1000000000) + ts[1]
+
+fn clbgAppendByte(buf: var uint8[64], pos: var int32, b: int32) =
+    if pos < 64:
+        buf[pos] = uint8(b & 255)
+        pos = pos + 1
+
+fn clbgAppendU64(buf: var uint8[64], pos: var int32, v: uint64) =
+    var digits: uint8[24]
+    var n: int32
+    var cur: uint64 = v
+    if cur == uint64(0):
+        clbgAppendByte(buf, pos, 48)
+        return
+    while cur > uint64(0) && n < 24:
+        let q: uint64 = cur / uint64(10)
+        let r: uint64 = cur - q * uint64(10)
+        digits[n] = uint8(48 + int32(r))
+        n = n + 1
+        cur = q
+    var i: int32 = n - 1
+    while i >= 0:
+        clbgAppendByte(buf, pos, int32(digits[i]))
+        i = i - 1
+
+fn clbgWriteMetric(c0: int32, c1: int32, c2: int32, val: uint64) =
+    var out: uint8[64]
+    var pos: int32
+    clbgAppendByte(out, pos, c0)
+    clbgAppendByte(out, pos, c1)
+    clbgAppendByte(out, pos, c2)
+    clbgAppendByte(out, pos, 61)
+    clbgAppendU64(out, pos, val)
+    clbgAppendByte(out, pos, 10)
+    let _w: int64 = clbgWriteFd(1, out, int64(pos))
+
+fn clbgEvalA(i: int32, j: int32): float64 =
+    let s: int32 = i + j
+    let denom: int32 = (s * (s + 1)) / 2 + i + 1
+    return 1.0 / float64(denom)
+
+fn clbgMulAv(v: var float64[1000], av: var float64[1000]) =
+    for i in 0..<1000:
+        var sum: float64
+        for j in 0..<1000:
+            sum = sum + clbgEvalA(i, j) * v[j]
+        av[i] = sum
+
+fn clbgMulAtv(v: var float64[1000], atv: var float64[1000]) =
+    for i in 0..<1000:
+        var sum: float64
+        for j in 0..<1000:
+            sum = sum + clbgEvalA(j, i) * v[j]
+        atv[i] = sum
+
+fn clbgMulAtAv(v: var float64[1000], atav: var float64[1000], tmp: var float64[1000]) =
+    clbgMulAv(v, tmp)
+    clbgMulAtv(tmp, atav)
+
+fn main(): int32 =
+    var u: float64[1000]
+    var v: float64[1000]
+    var tmp: float64[1000]
+    for i in 0..<1000:
+        u[i] = 1.0
+    let t0: int64 = clbgMonoNs()
+    for _it in 0..<10:
+        clbgMulAtAv(u, v, tmp)
+        clbgMulAtAv(v, u, tmp)
+    var vBv: float64
+    var vv: float64
+    for i in 0..<1000:
+        vBv = vBv + u[i] * v[i]
+        vv = vv + v[i] * v[i]
+    let ratio: float64 = vBv / vv
+    var sy: float64 = ratio
+    var sc: float64 = 1.0
+    while sy >= 4.0:
+        sy = sy * 0.25
+        sc = sc * 2.0
+    while sy < 0.25:
+        sy = sy * 4.0
+        sc = sc * 0.5
+    var g: float64 = 0.5 * (sy + 1.0)
+    g = 0.5 * (g + sy / g)
+    g = 0.5 * (g + sy / g)
+    g = 0.5 * (g + sy / g)
+    g = 0.5 * (g + sy / g)
+    g = 0.5 * (g + sy / g)
+    g = 0.5 * (g + sy / g)
+    let ans: float64 = g * sc
+    let dtNs: uint64 = uint64(clbgMonoNs() - t0)
+    let chk: uint64 = uint64(int64(ans * 1000000000.0))
+    clbgWriteMetric(67, 72, 75, chk)
+    clbgWriteMetric(78, 83, 95, dtNs)
+    return 0

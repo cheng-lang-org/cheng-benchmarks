@@ -1,0 +1,279 @@
+# Open workload benchmark 6: flat-arena DOM box tree flex/block layout + dirty relayout.
+
+@importc("write")
+fn owWriteFd(fd: int32, buf: var uint8[32], n: int64): int64
+
+fn owWriteChecksum(chk: uint64) =
+    var out: uint8[32]
+    out[0] = uint8(67)
+    out[1] = uint8(72)
+    out[2] = uint8(69)
+    out[3] = uint8(67)
+    out[4] = uint8(75)
+    out[5] = uint8(83)
+    out[6] = uint8(85)
+    out[7] = uint8(77)
+    out[8] = uint8(61)
+    for i in 0..<16:
+        let shift: uint64 = uint64((15 - i) * 4)
+        let nib: int32 = int32((chk >> shift) & uint64(15))
+        if nib < 10:
+            out[9 + i] = uint8(48 + nib)
+        else:
+            out[9 + i] = uint8(87 + nib)
+    out[25] = uint8(10)
+    let _w: int64 = owWriteFd(1, out, int64(26))
+
+fn lcgNext(s: var uint32): uint32 =
+    s = s * uint32(1664525) + uint32(1013904223)
+    return s
+
+fn fnvMix(h: uint64, v: uint64): uint64 =
+    return (h ^ v) * uint64(1099511628211)
+
+fn clampI32(v: int32, lo: int32, hi: int32): int32 =
+    if v < lo:
+        return lo
+    if v > hi:
+        return hi
+    return v
+
+fn addNode(parent: var int32[10000], firstChild: var int32[10000], lastChild: var int32[10000],
+           nextSib: var int32[10000], display: var int32[10000], prefW: var int32[10000],
+           prefH: var int32[10000], minW: var int32[10000], maxW: var int32[10000],
+           flexGrow: var int32[10000], pad: var int32[10000], margin: var int32[10000],
+           x: var int32[10000], y: var int32[10000], w: var int32[10000], h: var int32[10000],
+           dirty: var uint8[10000], nodeCount: var int32,
+           p: int32, disp: int32, pw: int32, ph: int32, fg: int32, pd: int32, mg: int32): int32 =
+    let id: int32 = nodeCount
+    nodeCount = nodeCount + 1
+    parent[id] = p
+    firstChild[id] = -1
+    lastChild[id] = -1
+    nextSib[id] = -1
+    display[id] = disp
+    prefW[id] = pw
+    prefH[id] = ph
+    minW[id] = pw / 2
+    maxW[id] = pw * 3 + 64
+    flexGrow[id] = fg
+    pad[id] = pd
+    margin[id] = mg
+    x[id] = 0
+    y[id] = 0
+    w[id] = pw
+    h[id] = ph
+    dirty[id] = uint8(1)
+    if p >= 0:
+        if firstChild[p] < 0:
+            firstChild[p] = id
+        else:
+            nextSib[lastChild[p]] = id
+        lastChild[p] = id
+    return id
+
+fn buildTree(parent: var int32[10000], firstChild: var int32[10000], lastChild: var int32[10000],
+             nextSib: var int32[10000], display: var int32[10000], prefW: var int32[10000],
+             prefH: var int32[10000], minW: var int32[10000], maxW: var int32[10000],
+             flexGrow: var int32[10000], pad: var int32[10000], margin: var int32[10000],
+             x: var int32[10000], y: var int32[10000], w: var int32[10000], h: var int32[10000],
+             dirty: var uint8[10000], nodeCount: var int32) =
+    var rng: uint32 = uint32(0x9E3779B9)
+    nodeCount = 0
+    let root: int32 = addNode(parent, firstChild, lastChild, nextSib, display, prefW, prefH, minW, maxW, flexGrow, pad, margin, x, y, w, h, dirty, nodeCount, -1, 2, 1280, 720, 0, 8, 0)
+    for _s in 0..<20:
+        if nodeCount >= 10000:
+            break
+        let _rs: uint32 = (lcgNext(rng) >> uint32(16)) & uint32(0xFFFF)
+        let sec: int32 = addNode(parent, firstChild, lastChild, nextSib, display, prefW, prefH, minW, maxW, flexGrow, pad, margin, x, y, w, h, dirty, nodeCount, root, 2, 1264, 120, 1, 6, 4)
+        for _r in 0..<10:
+            if nodeCount >= 10000:
+                break
+            let rr: uint32 = (lcgNext(rng) >> uint32(16)) & uint32(0xFFFF)
+            var rdisp: int32
+            if (rr & uint32(1)) == uint32(0):
+                rdisp = 1
+            let row: int32 = addNode(parent, firstChild, lastChild, nextSib, display, prefW, prefH, minW, maxW, flexGrow, pad, margin, x, y, w, h, dirty, nodeCount, sec, rdisp, 1240, 48, 1, 4, 2)
+            for _c in 0..<6:
+                if nodeCount >= 10000:
+                    break
+                let rc: uint32 = (lcgNext(rng) >> uint32(16)) & uint32(0xFFFF)
+                let card: int32 = addNode(parent, firstChild, lastChild, nextSib, display, prefW, prefH, minW, maxW, flexGrow, pad, margin, x, y, w, h, dirty, nodeCount, row, 2, 180 + int32(rc & uint32(63)), 36, 1 + int32(rc & uint32(3)), 4, 2)
+                for _l in 0..<7:
+                    if nodeCount >= 10000:
+                        break
+                    let rl: uint32 = (lcgNext(rng) >> uint32(16)) & uint32(0xFFFF)
+                    let _leaf: int32 = addNode(parent, firstChild, lastChild, nextSib, display, prefW, prefH, minW, maxW, flexGrow, pad, margin, x, y, w, h, dirty, nodeCount, card, 0, 40 + int32(rl & uint32(127)), 16 + int32(rl & uint32(15)), int32(rl & uint32(1)), 2, 1)
+    while nodeCount < 10000:
+        let rl: uint32 = (lcgNext(rng) >> uint32(16)) & uint32(0xFFFF)
+        let _extra: int32 = addNode(parent, firstChild, lastChild, nextSib, display, prefW, prefH, minW, maxW, flexGrow, pad, margin, x, y, w, h, dirty, nodeCount, root, 0, 64 + int32(rl & uint32(63)), 20, 0, 2, 1)
+
+fn collectDirty(firstChild: var int32[10000], nextSib: var int32[10000],
+                dirty: var uint8[10000], order: var int32[10000], stack: var int32[10000]): int32 =
+    if int32(dirty[0]) == 0:
+        return 0
+    var sp: int32
+    var n: int32
+    stack[sp] = 0
+    sp = sp + 1
+    while sp > 0:
+        sp = sp - 1
+        let u: int32 = stack[sp]
+        order[n] = u
+        n = n + 1
+        var c: int32 = firstChild[u]
+        while c >= 0:
+            if int32(dirty[c]) != 0:
+                stack[sp] = c
+                sp = sp + 1
+            c = nextSib[c]
+    return n
+
+fn layoutDirtyPass(firstChild: var int32[10000], nextSib: var int32[10000],
+                   display: var int32[10000], prefW: var int32[10000], prefH: var int32[10000],
+                   minW: var int32[10000], maxW: var int32[10000], flexGrow: var int32[10000],
+                   pad: var int32[10000], margin: var int32[10000],
+                   x: var int32[10000], y: var int32[10000], w: var int32[10000], h: var int32[10000],
+                   dirty: var uint8[10000], order: var int32[10000], stack: var int32[10000]) =
+    let n: int32 = collectDirty(firstChild, nextSib, dirty, order, stack)
+    var i: int32 = n - 1
+    while i >= 0:
+        let u: int32 = order[i]
+        let fc: int32 = firstChild[u]
+        if fc < 0:
+            w[u] = clampI32(prefW[u], minW[u], maxW[u])
+            h[u] = prefH[u]
+        else:
+            let pad2: int32 = pad[u] * 2
+            let disp: int32 = display[u]
+            var sumW: int32
+            var maxWVal: int32
+            var sumH: int32
+            var maxHVal: int32
+            var c: int32 = fc
+            while c >= 0:
+                let m2: int32 = margin[c] * 2
+                let cw: int32 = w[c] + m2
+                let ch: int32 = h[c] + m2
+                sumW = sumW + cw
+                if cw > maxWVal:
+                    maxWVal = cw
+                sumH = sumH + ch
+                if ch > maxHVal:
+                    maxHVal = ch
+                c = nextSib[c]
+            if disp == 1:
+                w[u] = clampI32(sumW + pad2, minW[u], maxW[u])
+                h[u] = maxHVal + pad2
+            else:
+                w[u] = clampI32(maxWVal + pad2, minW[u], maxW[u])
+                h[u] = sumH + pad2
+        i = i - 1
+    for j in 0..<n:
+        let u: int32 = order[j]
+        let fc: int32 = firstChild[u]
+        if fc < 0:
+            dirty[u] = uint8(0)
+            continue
+        let p: int32 = pad[u]
+        let innerX: int32 = x[u] + p
+        let innerY: int32 = y[u] + p
+        var innerW: int32 = w[u] - p * 2
+        var innerH: int32 = h[u] - p * 2
+        if innerW < 0:
+            innerW = 0
+        if innerH < 0:
+            innerH = 0
+        let disp: int32 = display[u]
+        if disp == 1:
+            var totalGrow: int32
+            var usedW: int32
+            var c: int32 = fc
+            while c >= 0:
+                usedW = usedW + w[c] + margin[c] * 2
+                totalGrow = totalGrow + flexGrow[c]
+                c = nextSib[c]
+            let remain: int32 = innerW - usedW
+            var cx: int32 = innerX
+            c = fc
+            while c >= 0:
+                let m: int32 = margin[c]
+                var growAdd: int32
+                if remain > 0 && totalGrow > 0 && flexGrow[c] > 0:
+                    growAdd = (remain * flexGrow[c]) / totalGrow
+                x[c] = cx + m
+                y[c] = innerY + m
+                w[c] = clampI32(w[c] + growAdd, minW[c], maxW[c])
+                cx = cx + w[c] + m * 2
+                c = nextSib[c]
+        else:
+            var totalGrow: int32
+            var usedH: int32
+            var c: int32 = fc
+            while c >= 0:
+                usedH = usedH + h[c] + margin[c] * 2
+                totalGrow = totalGrow + flexGrow[c]
+                c = nextSib[c]
+            let remain: int32 = innerH - usedH
+            var cy: int32 = innerY
+            c = fc
+            while c >= 0:
+                let m: int32 = margin[c]
+                var growAdd: int32
+                if remain > 0 && totalGrow > 0 && flexGrow[c] > 0 && disp == 2:
+                    growAdd = (remain * flexGrow[c]) / totalGrow
+                x[c] = innerX + m
+                y[c] = cy + m
+                h[c] = h[c] + growAdd
+                if w[c] > innerW - m * 2 && innerW > m * 2:
+                    w[c] = innerW - m * 2
+                cy = cy + h[c] + m * 2
+                c = nextSib[c]
+        dirty[u] = uint8(0)
+
+fn markDirtyUp(parent: var int32[10000], dirty: var uint8[10000], id: int32) =
+    var cur: int32 = id
+    while cur >= 0 && int32(dirty[cur]) == 0:
+        dirty[cur] = uint8(1)
+        cur = parent[cur]
+
+fn main(): int32 =
+    var parent: int32[10000]
+    var firstChild: int32[10000]
+    var lastChild: int32[10000]
+    var nextSib: int32[10000]
+    var display: int32[10000]
+    var prefW: int32[10000]
+    var prefH: int32[10000]
+    var minW: int32[10000]
+    var maxW: int32[10000]
+    var flexGrow: int32[10000]
+    var pad: int32[10000]
+    var margin: int32[10000]
+    var x: int32[10000]
+    var y: int32[10000]
+    var w: int32[10000]
+    var h: int32[10000]
+    var dirty: uint8[10000]
+    var order: int32[10000]
+    var stack: int32[10000]
+    var nodeCount: int32
+    buildTree(parent, firstChild, lastChild, nextSib, display, prefW, prefH, minW, maxW, flexGrow, pad, margin, x, y, w, h, dirty, nodeCount)
+    var rng: uint32 = uint32(0xDEADBEEF)
+    var chk: uint64 = uint64(14695981039346656037)
+    for frame in 0..<20:
+        if frame > 0:
+            for _m in 0..<500:
+                let r: uint32 = (lcgNext(rng) >> uint32(16)) & uint32(0xFFFF)
+                let id: int32 = int32(r % uint32(nodeCount))
+                prefW[id] = 32 + int32((r >> uint32(3)) & uint32(255))
+                prefH[id] = 12 + int32((r >> uint32(6)) & uint32(63))
+                markDirtyUp(parent, dirty, id)
+        layoutDirtyPass(firstChild, nextSib, display, prefW, prefH, minW, maxW, flexGrow, pad, margin, x, y, w, h, dirty, order, stack)
+        var fh: uint64 = uint64(14695981039346656037)
+        for i in 0..<nodeCount:
+            let pack: uint64 = uint64(uint32(x[i])) ^ (uint64(uint32(y[i])) << uint64(16)) ^ (uint64(uint32(w[i])) << uint64(32)) ^ (uint64(uint32(h[i])) << uint64(48))
+            fh = fnvMix(fh, pack)
+        chk = fnvMix(chk, fh)
+    owWriteChecksum(chk)
+    return 0

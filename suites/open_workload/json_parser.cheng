@@ -1,0 +1,389 @@
+# Open workload benchmark 1: recursive-descent JSON parser & numeric aggregator.
+
+@importc("write")
+fn owWriteFd(fd: int32, buf: var uint8[32], n: int64): int64
+
+fn owWriteChecksum(chk: uint64) =
+    var out: uint8[32]
+    out[0] = uint8(67)
+    out[1] = uint8(72)
+    out[2] = uint8(69)
+    out[3] = uint8(67)
+    out[4] = uint8(75)
+    out[5] = uint8(83)
+    out[6] = uint8(85)
+    out[7] = uint8(77)
+    out[8] = uint8(61)
+    for i in 0..<16:
+        let shift: uint64 = uint64((15 - i) * 4)
+        let nib: int32 = int32((chk >> shift) & uint64(15))
+        if nib < 10:
+            out[9 + i] = uint8(48 + nib)
+        else:
+            out[9 + i] = uint8(87 + nib)
+    out[25] = uint8(10)
+    let _w: int64 = owWriteFd(1, out, int64(26))
+
+fn lcgNext(s: var uint32): uint32 =
+    s = s * uint32(1664525) + uint32(1013904223)
+    return s
+
+fn fnvMix(h: uint64, v: uint64): uint64 =
+    return (h ^ v) * uint64(1099511628211)
+
+fn appendByte(buf: var uint8[262144], length: var int32, b: int32) =
+    if length < 262144:
+        buf[length] = uint8(b & 255)
+        length = length + 1
+
+fn appendI32(buf: var uint8[262144], length: var int32, v: int32) =
+    var digits: uint8[16]
+    var n: int32
+    var u: uint32
+    if v < 0:
+        appendByte(buf, length, 45)
+        u = uint32(0 - v)
+    else:
+        u = uint32(v)
+    if u == uint32(0):
+        appendByte(buf, length, 48)
+        return
+    while u > uint32(0) && n < 16:
+        let q: uint32 = u / uint32(10)
+        digits[n] = uint8(uint32(48) + (u - q * uint32(10)))
+        n = n + 1
+        u = q
+    var i: int32 = n - 1
+    while i >= 0:
+        appendByte(buf, length, int32(digits[i]))
+        i = i - 1
+
+fn appendTagId(buf: var uint8[262144], length: var int32) =
+    appendByte(buf, length, 123)
+    appendByte(buf, length, 34)
+    appendByte(buf, length, 105)
+    appendByte(buf, length, 100)
+    appendByte(buf, length, 34)
+    appendByte(buf, length, 58)
+
+fn appendTagName(buf: var uint8[262144], length: var int32) =
+    appendByte(buf, length, 44)
+    appendByte(buf, length, 34)
+    appendByte(buf, length, 110)
+    appendByte(buf, length, 97)
+    appendByte(buf, length, 109)
+    appendByte(buf, length, 101)
+    appendByte(buf, length, 34)
+    appendByte(buf, length, 58)
+    appendByte(buf, length, 34)
+    appendByte(buf, length, 105)
+    appendByte(buf, length, 116)
+    appendByte(buf, length, 101)
+    appendByte(buf, length, 109)
+    appendByte(buf, length, 95)
+
+fn appendTagOk(buf: var uint8[262144], length: var int32) =
+    appendByte(buf, length, 34)
+    appendByte(buf, length, 44)
+    appendByte(buf, length, 34)
+    appendByte(buf, length, 111)
+    appendByte(buf, length, 107)
+    appendByte(buf, length, 34)
+    appendByte(buf, length, 58)
+
+fn appendTrue(buf: var uint8[262144], length: var int32) =
+    appendByte(buf, length, 116)
+    appendByte(buf, length, 114)
+    appendByte(buf, length, 117)
+    appendByte(buf, length, 101)
+
+fn appendFalse(buf: var uint8[262144], length: var int32) =
+    appendByte(buf, length, 102)
+    appendByte(buf, length, 97)
+    appendByte(buf, length, 108)
+    appendByte(buf, length, 115)
+    appendByte(buf, length, 101)
+
+fn appendMetaK(buf: var uint8[262144], length: var int32) =
+    appendByte(buf, length, 44)
+    appendByte(buf, length, 34)
+    appendByte(buf, length, 109)
+    appendByte(buf, length, 101)
+    appendByte(buf, length, 116)
+    appendByte(buf, length, 97)
+    appendByte(buf, length, 34)
+    appendByte(buf, length, 58)
+    appendByte(buf, length, 123)
+    appendByte(buf, length, 34)
+    appendByte(buf, length, 107)
+    appendByte(buf, length, 34)
+    appendByte(buf, length, 58)
+
+fn appendTagsVals(buf: var uint8[262144], length: var int32) =
+    # ,"tags":["a","bc","def"],"vals":[
+    appendByte(buf, length, 44)
+    appendByte(buf, length, 34)
+    appendByte(buf, length, 116)
+    appendByte(buf, length, 97)
+    appendByte(buf, length, 103)
+    appendByte(buf, length, 115)
+    appendByte(buf, length, 34)
+    appendByte(buf, length, 58)
+    appendByte(buf, length, 91)
+    appendByte(buf, length, 34)
+    appendByte(buf, length, 97)
+    appendByte(buf, length, 34)
+    appendByte(buf, length, 44)
+    appendByte(buf, length, 34)
+    appendByte(buf, length, 98)
+    appendByte(buf, length, 99)
+    appendByte(buf, length, 34)
+    appendByte(buf, length, 44)
+    appendByte(buf, length, 34)
+    appendByte(buf, length, 100)
+    appendByte(buf, length, 101)
+    appendByte(buf, length, 102)
+    appendByte(buf, length, 34)
+    appendByte(buf, length, 93)
+    appendByte(buf, length, 44)
+    appendByte(buf, length, 34)
+    appendByte(buf, length, 118)
+    appendByte(buf, length, 97)
+    appendByte(buf, length, 108)
+    appendByte(buf, length, 115)
+    appendByte(buf, length, 34)
+    appendByte(buf, length, 58)
+    appendByte(buf, length, 91)
+
+fn appendOptNull(buf: var uint8[262144], length: var int32) =
+    # ],"opt":null}}
+    appendByte(buf, length, 93)
+    appendByte(buf, length, 44)
+    appendByte(buf, length, 34)
+    appendByte(buf, length, 111)
+    appendByte(buf, length, 112)
+    appendByte(buf, length, 116)
+    appendByte(buf, length, 34)
+    appendByte(buf, length, 58)
+    appendByte(buf, length, 110)
+    appendByte(buf, length, 117)
+    appendByte(buf, length, 108)
+    appendByte(buf, length, 108)
+    appendByte(buf, length, 125)
+    appendByte(buf, length, 125)
+
+fn appendOptZ(buf: var uint8[262144], length: var int32) =
+    # ],"opt":{"z":
+    appendByte(buf, length, 93)
+    appendByte(buf, length, 44)
+    appendByte(buf, length, 34)
+    appendByte(buf, length, 111)
+    appendByte(buf, length, 112)
+    appendByte(buf, length, 116)
+    appendByte(buf, length, 34)
+    appendByte(buf, length, 58)
+    appendByte(buf, length, 123)
+    appendByte(buf, length, 34)
+    appendByte(buf, length, 122)
+    appendByte(buf, length, 34)
+    appendByte(buf, length, 58)
+
+fn buildJsonPayload(buf: var uint8[262144]): int32 =
+    var rng: uint32 = uint32(0x13579BDF)
+    var length: int32
+    appendByte(buf, length, 91)
+    var count: int32
+    while length + 256 < 262144:
+        if count > 0:
+            appendByte(buf, length, 44)
+        let r1: uint32 = lcgNext(rng) >> uint32(16)
+        let r2: uint32 = lcgNext(rng) >> uint32(16)
+        let r3: uint32 = lcgNext(rng) >> uint32(16)
+        appendTagId(buf, length)
+        appendI32(buf, length, count * 3 + int32(r1 & uint32(127)))
+        appendTagName(buf, length)
+        appendI32(buf, length, int32(r2 & uint32(9999)))
+        if (r3 & uint32(7)) == uint32(0):
+            appendByte(buf, length, 92)
+            appendByte(buf, length, 34)
+            appendByte(buf, length, 113)
+            appendByte(buf, length, 92)
+            appendByte(buf, length, 110)
+        appendTagOk(buf, length)
+        if (r3 & uint32(1)) != uint32(0):
+            appendTrue(buf, length)
+        else:
+            appendFalse(buf, length)
+        appendMetaK(buf, length)
+        appendI32(buf, length, int32(r1 & uint32(1023)) - 512)
+        appendTagsVals(buf, length)
+        let nvals: int32 = 3 + int32(r2 & uint32(3))
+        for j in 0..<nvals:
+            if j > 0:
+                appendByte(buf, length, 44)
+            let rv: uint32 = lcgNext(rng) >> uint32(16)
+            appendI32(buf, length, int32(rv & uint32(2047)) - 1024)
+        if (r3 & uint32(3)) == uint32(0):
+            appendOptNull(buf, length)
+        else:
+            appendOptZ(buf, length)
+            appendI32(buf, length, int32(r3 & uint32(255)))
+            appendByte(buf, length, 125)
+            appendByte(buf, length, 125)
+            appendByte(buf, length, 125)
+        count = count + 1
+    appendByte(buf, length, 93)
+    return length
+
+fn jpSkipWs(buf: var uint8[262144], length: int32, pos: var int32) =
+    while pos < length:
+        let c: int32 = int32(buf[pos])
+        if c == 32 || c == 9 || c == 10 || c == 13:
+            pos = pos + 1
+        else:
+            break
+
+fn jpParseString(buf: var uint8[262144], length: int32, pos: var int32, hash: var uint64, strLenSum: var uint64, tokCount: var uint64) =
+    pos = pos + 1
+    var sh: uint64 = uint64(2166136261)
+    var sl: uint64
+    while pos < length:
+        let c: int32 = int32(buf[pos])
+        pos = pos + 1
+        if c == 34:
+            break
+        if c == 92 && pos < length:
+            let e: int32 = int32(buf[pos])
+            pos = pos + 1
+            sh = (sh ^ uint64(e + 128)) * uint64(16777619)
+            sl = sl + uint64(1)
+        else:
+            sh = (sh ^ uint64(c)) * uint64(16777619)
+            sl = sl + uint64(1)
+    hash = fnvMix(hash, sh)
+    strLenSum = strLenSum + sl
+    tokCount = tokCount + uint64(1)
+
+fn jpParseNumber(buf: var uint8[262144], length: int32, pos: var int32, hash: var uint64, numSum: var uint64, tokCount: var uint64) =
+    var neg: bool
+    if pos < length && int32(buf[pos]) == 45:
+        neg = true
+        pos = pos + 1
+    var v: int64
+    while pos < length:
+        let c: int32 = int32(buf[pos])
+        if c >= 48 && c <= 57:
+            v = v * int64(10) + int64(c - 48)
+            pos = pos + 1
+        else:
+            break
+    if neg:
+        v = int64(0) - v
+    numSum = numSum + uint64(v)
+    hash = fnvMix(hash, uint64(v))
+    tokCount = tokCount + uint64(1)
+
+fn jpParseValue(buf: var uint8[262144], length: int32, pos: var int32, hash: var uint64, numSum: var uint64, strLenSum: var uint64, tokCount: var uint64, depth: int32): bool =
+    if depth > 32:
+        return false
+    jpSkipWs(buf, length, pos)
+    if pos >= length:
+        return false
+    let c: int32 = int32(buf[pos])
+    if c == 123:
+        pos = pos + 1
+        tokCount = tokCount + uint64(1)
+        hash = fnvMix(hash, uint64(0x7B))
+        jpSkipWs(buf, length, pos)
+        if pos < length && int32(buf[pos]) == 125:
+            pos = pos + 1
+            return true
+        var fields: uint64
+        while pos < length:
+            jpSkipWs(buf, length, pos)
+            if pos < length && int32(buf[pos]) == 34:
+                jpParseString(buf, length, pos, hash, strLenSum, tokCount)
+            else:
+                return false
+            jpSkipWs(buf, length, pos)
+            if pos < length && int32(buf[pos]) == 58:
+                pos = pos + 1
+            else:
+                return false
+            if !jpParseValue(buf, length, pos, hash, numSum, strLenSum, tokCount, depth + 1):
+                return false
+            fields = fields + uint64(1)
+            jpSkipWs(buf, length, pos)
+            if pos < length && int32(buf[pos]) == 44:
+                pos = pos + 1
+            elif pos < length && int32(buf[pos]) == 125:
+                pos = pos + 1
+                hash = fnvMix(hash, fields)
+                return true
+            else:
+                return false
+        return false
+    if c == 91:
+        pos = pos + 1
+        tokCount = tokCount + uint64(1)
+        hash = fnvMix(hash, uint64(0x5B))
+        jpSkipWs(buf, length, pos)
+        if pos < length && int32(buf[pos]) == 93:
+            pos = pos + 1
+            return true
+        var elems: uint64
+        while pos < length:
+            if !jpParseValue(buf, length, pos, hash, numSum, strLenSum, tokCount, depth + 1):
+                return false
+            elems = elems + uint64(1)
+            jpSkipWs(buf, length, pos)
+            if pos < length && int32(buf[pos]) == 44:
+                pos = pos + 1
+            elif pos < length && int32(buf[pos]) == 93:
+                pos = pos + 1
+                hash = fnvMix(hash, elems)
+                return true
+            else:
+                return false
+        return false
+    if c == 34:
+        jpParseString(buf, length, pos, hash, strLenSum, tokCount)
+        return true
+    if c == 45 || (c >= 48 && c <= 57):
+        jpParseNumber(buf, length, pos, hash, numSum, tokCount)
+        return true
+    if c == 116 && pos + 4 <= length:
+        pos = pos + 4
+        hash = fnvMix(hash, uint64(11))
+        tokCount = tokCount + uint64(1)
+        return true
+    if c == 102 && pos + 5 <= length:
+        pos = pos + 5
+        hash = fnvMix(hash, uint64(22))
+        tokCount = tokCount + uint64(1)
+        return true
+    if c == 110 && pos + 4 <= length:
+        pos = pos + 4
+        hash = fnvMix(hash, uint64(33))
+        tokCount = tokCount + uint64(1)
+        return true
+    return false
+
+fn main(): int32 =
+    var buf: uint8[262144]
+    let length: int32 = buildJsonPayload(buf)
+    var chk: uint64
+    let iters: int32 = 20
+    for it in 0..<iters:
+        var pos: int32
+        var hash: uint64 = uint64(14695981039346656037)
+        var numSum: uint64
+        var strLenSum: uint64
+        var tokCount: uint64
+        let ok: bool = jpParseValue(buf, length, pos, hash, numSum, strLenSum, tokCount, 0)
+        if !ok:
+            return 1
+        let iterChk: uint64 = hash ^ numSum ^ (strLenSum << uint64(16)) ^ (tokCount << uint64(32))
+        chk = fnvMix(chk, iterChk + uint64(it))
+    owWriteChecksum(chk)
+    return 0

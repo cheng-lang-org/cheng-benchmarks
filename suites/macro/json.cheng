@@ -1,0 +1,488 @@
+# Macro-benchmark 1: Recursive JSON parser + canonical serializer round-trip.
+
+@importc("write")
+fn mbjWriteFd(fd: int32, buf: var uint8[64], n: int64): int64
+@importc("clock_gettime")
+fn mbjClockGettime(clkId: int32, ts: var int64[2]): int32
+
+fn mbjMonoNs(): int64 =
+    var ts: int64[2]
+    let _rc: int32 = mbjClockGettime(6, ts)
+    return ts[0] * int64(1000000000) + ts[1]
+
+fn mbjAppendByte(buf: var uint8[64], pos: var int32, b: int32) =
+    if pos < 64:
+        buf[pos] = uint8(b & 255)
+        pos = pos + 1
+
+fn mbjAppendU64(buf: var uint8[64], pos: var int32, v: uint64) =
+    var digits: uint8[24]
+    var n: int32
+    var cur: uint64 = v
+    if cur == uint64(0):
+        mbjAppendByte(buf, pos, 48)
+        return
+    while cur > uint64(0) && n < 24:
+        let q: uint64 = cur / uint64(10)
+        let r: uint64 = cur - q * uint64(10)
+        digits[n] = uint8(48 + int32(r))
+        n = n + 1
+        cur = q
+    var i: int32 = n - 1
+    while i >= 0:
+        mbjAppendByte(buf, pos, int32(digits[i]))
+        i = i - 1
+
+fn mbjWriteMetric(c0: int32, c1: int32, c2: int32, val: uint64) =
+    var out: uint8[64]
+    var pos: int32
+    mbjAppendByte(out, pos, c0)
+    mbjAppendByte(out, pos, c1)
+    mbjAppendByte(out, pos, c2)
+    mbjAppendByte(out, pos, 61)
+    mbjAppendU64(out, pos, val)
+    mbjAppendByte(out, pos, 10)
+    let _w: int64 = mbjWriteFd(1, out, int64(pos))
+
+type JsonNode = object
+    kind: int32
+    intVal: int64
+    strOff: int32
+    strLen: int32
+    keyOff: int32
+    keyLen: int32
+    firstChild: int32
+    nextSibling: int32
+
+type JsonDoc = object
+    nodes: JsonNode[256]
+    nodeCount: int32
+    src: uint8[4096]
+    srcLen: int32
+    pos: int32
+    err: int32
+
+fn mbjEmitByte(buf: var uint8[4096], pos: var int32, b: int32) =
+    if pos < 4096:
+        buf[pos] = uint8(b & 255)
+        pos = pos + 1
+
+fn mbjEmitLit(buf: var uint8[4096], pos: var int32, a: int32, b: int32, c: int32, d: int32) =
+    mbjEmitByte(buf, pos, a)
+    mbjEmitByte(buf, pos, b)
+    mbjEmitByte(buf, pos, c)
+    mbjEmitByte(buf, pos, d)
+
+fn mbjEmitInt(buf: var uint8[4096], pos: var int32, v: int64) =
+    var digits: uint8[24]
+    var n: int32
+    var cur: int64 = v
+    if cur < int64(0):
+        mbjEmitByte(buf, pos, 45)
+        cur = int64(0) - cur
+    if cur == int64(0):
+        mbjEmitByte(buf, pos, 48)
+        return
+    while cur > int64(0) && n < 24:
+        let q: int64 = cur / int64(10)
+        let r: int64 = cur - q * int64(10)
+        digits[n] = uint8(48 + int32(r))
+        n = n + 1
+        cur = q
+    var i: int32 = n - 1
+    while i >= 0:
+        mbjEmitByte(buf, pos, int32(digits[i]))
+        i = i - 1
+
+fn mbjEmitDocByte(doc: var JsonDoc, pos: var int32, b: int32) =
+    if pos < 4096:
+        doc.src[pos] = uint8(b & 255)
+        pos = pos + 1
+
+fn mbjEmitDocLit(doc: var JsonDoc, pos: var int32, a: int32, b: int32, c: int32, d: int32) =
+    mbjEmitDocByte(doc, pos, a)
+    mbjEmitDocByte(doc, pos, b)
+    mbjEmitDocByte(doc, pos, c)
+    mbjEmitDocByte(doc, pos, d)
+
+fn mbjEmitDocInt(doc: var JsonDoc, pos: var int32, v: int64) =
+    var digits: uint8[24]
+    var n: int32
+    var cur: int64 = v
+    if cur < int64(0):
+        mbjEmitDocByte(doc, pos, 45)
+        cur = int64(0) - cur
+    if cur == int64(0):
+        mbjEmitDocByte(doc, pos, 48)
+        return
+    while cur > int64(0) && n < 24:
+        let q: int64 = cur / int64(10)
+        let r: int64 = cur - q * int64(10)
+        digits[n] = uint8(48 + int32(r))
+        n = n + 1
+        cur = q
+    var i: int32 = n - 1
+    while i >= 0:
+        mbjEmitDocByte(doc, pos, int32(digits[i]))
+        i = i - 1
+
+fn mbjBuildInput(doc: var JsonDoc, seed: uint32): int32 =
+    var p: int32
+    var s: uint32 = seed
+    # {"id":123,"active":true,"service":"gw_x","cfg":{"ret":3,"tls":false},"recs":[...]}
+    mbjEmitDocByte(doc, p, 123)
+    mbjEmitDocByte(doc, p, 34)
+    mbjEmitDocByte(doc, p, 105)
+    mbjEmitDocByte(doc, p, 100)
+    mbjEmitDocByte(doc, p, 34)
+    mbjEmitDocByte(doc, p, 58)
+    s = s * uint32(1664525) + uint32(1013904223)
+    mbjEmitDocInt(doc, p, int64(s & uint32(65535)))
+    mbjEmitDocByte(doc, p, 44)
+    mbjEmitDocByte(doc, p, 34)
+    mbjEmitDocLit(doc, p, 97, 99, 116, 118)
+    mbjEmitDocByte(doc, p, 34)
+    mbjEmitDocByte(doc, p, 58)
+    if (s & uint32(1)) == uint32(0):
+        mbjEmitDocLit(doc, p, 116, 114, 117, 101)
+    else:
+        mbjEmitDocLit(doc, p, 102, 97, 108, 115)
+        mbjEmitDocByte(doc, p, 101)
+    mbjEmitDocByte(doc, p, 44)
+    mbjEmitDocByte(doc, p, 34)
+    mbjEmitDocLit(doc, p, 114, 101, 99, 115)
+    mbjEmitDocByte(doc, p, 34)
+    mbjEmitDocByte(doc, p, 58)
+    mbjEmitDocByte(doc, p, 91)
+    for i in 0..<10:
+        if i > 0:
+            mbjEmitDocByte(doc, p, 44)
+        s = s * uint32(1664525) + uint32(1013904223)
+        mbjEmitDocByte(doc, p, 123)
+        mbjEmitDocByte(doc, p, 34)
+        mbjEmitDocByte(doc, p, 117)
+        mbjEmitDocByte(doc, p, 34)
+        mbjEmitDocByte(doc, p, 58)
+        mbjEmitDocInt(doc, p, int64(i * 100) + int64((s >> uint32(16)) & uint32(255)) - int64(128))
+        mbjEmitDocByte(doc, p, 44)
+        mbjEmitDocByte(doc, p, 34)
+        mbjEmitDocByte(doc, p, 115)
+        mbjEmitDocByte(doc, p, 34)
+        mbjEmitDocByte(doc, p, 58)
+        mbjEmitDocByte(doc, p, 34)
+        mbjEmitDocByte(doc, p, 110)
+        mbjEmitDocByte(doc, p, 97 + (int32(s >> uint32(8)) & 15))
+        mbjEmitDocByte(doc, p, 92)
+        mbjEmitDocByte(doc, p, 34)
+        mbjEmitDocByte(doc, p, 48 + (i & 7))
+        mbjEmitDocByte(doc, p, 34)
+        mbjEmitDocByte(doc, p, 44)
+        mbjEmitDocByte(doc, p, 34)
+        mbjEmitDocByte(doc, p, 111)
+        mbjEmitDocByte(doc, p, 107)
+        mbjEmitDocByte(doc, p, 34)
+        mbjEmitDocByte(doc, p, 58)
+        if (i & 1) == 0:
+            mbjEmitDocLit(doc, p, 116, 114, 117, 101)
+        else:
+            mbjEmitDocLit(doc, p, 110, 117, 108, 108)
+        mbjEmitDocByte(doc, p, 44)
+        mbjEmitDocByte(doc, p, 34)
+        mbjEmitDocByte(doc, p, 97)
+        mbjEmitDocByte(doc, p, 34)
+        mbjEmitDocByte(doc, p, 58)
+        mbjEmitDocByte(doc, p, 91)
+        for j in 0..<4:
+            if j > 0:
+                mbjEmitDocByte(doc, p, 44)
+            s = s * uint32(1664525) + uint32(1013904223)
+            mbjEmitDocInt(doc, p, int64((s >> uint32(20)) & uint32(1023)))
+        mbjEmitDocByte(doc, p, 93)
+        mbjEmitDocByte(doc, p, 125)
+    mbjEmitDocByte(doc, p, 93)
+    mbjEmitDocByte(doc, p, 125)
+    return p
+
+fn mbjSkipWs(doc: var JsonDoc) =
+    while doc.pos < doc.srcLen:
+        let c: int32 = int32(doc.src[doc.pos])
+        if c == 32 || c == 10 || c == 13 || c == 9:
+            doc.pos = doc.pos + 1
+        else:
+            break
+
+fn mbjAllocNode(doc: var JsonDoc, kind: int32): int32 =
+    if doc.nodeCount >= 256:
+        doc.err = 1
+        return -1
+    let idx: int32 = doc.nodeCount
+    doc.nodeCount = doc.nodeCount + 1
+    doc.nodes[idx].kind = kind
+    doc.nodes[idx].intVal = int64(0)
+    doc.nodes[idx].strOff = 0
+    doc.nodes[idx].strLen = 0
+    doc.nodes[idx].keyOff = 0
+    doc.nodes[idx].keyLen = 0
+    doc.nodes[idx].firstChild = -1
+    doc.nodes[idx].nextSibling = -1
+    return idx
+
+fn mbjParseStringSpan(doc: var JsonDoc, outOff: var int32, outLen: var int32): bool =
+    if doc.pos >= doc.srcLen || int32(doc.src[doc.pos]) != 34:
+        doc.err = 2
+        return false
+    doc.pos = doc.pos + 1
+    let start: int32 = doc.pos
+    while doc.pos < doc.srcLen:
+        let c: int32 = int32(doc.src[doc.pos])
+        if c == 92:
+            doc.pos = doc.pos + 2
+            continue
+        if c == 34:
+            outOff = start
+            outLen = doc.pos - start
+            doc.pos = doc.pos + 1
+            return true
+        doc.pos = doc.pos + 1
+    doc.err = 3
+    return false
+
+fn mbjParseValue(doc: var JsonDoc): int32 =
+    var stkNode: int32[32]
+    var stkPrev: int32[32]
+    var stkKind: int32[32]
+    var sp: int32
+    var root: int32 = -1
+    var hasKey: bool
+    var pendKOff: int32
+    var pendKLen: int32
+    while true:
+        if doc.err != 0:
+            return -1
+        if sp > 0 && !hasKey:
+            mbjSkipWs(doc)
+            if stkPrev[sp - 1] >= 0:
+                if doc.pos < doc.srcLen && int32(doc.src[doc.pos]) == 44:
+                    doc.pos = doc.pos + 1
+                elif stkKind[sp - 1] == 5 && doc.pos < doc.srcLen && int32(doc.src[doc.pos]) == 125:
+                    doc.pos = doc.pos + 1
+                    sp = sp - 1
+                    if sp == 0:
+                        return root
+                    continue
+                elif stkKind[sp - 1] == 4 && doc.pos < doc.srcLen && int32(doc.src[doc.pos]) == 93:
+                    doc.pos = doc.pos + 1
+                    sp = sp - 1
+                    if sp == 0:
+                        return root
+                    continue
+                else:
+                    doc.err = 7
+                    return -1
+            else:
+                if stkKind[sp - 1] == 5 && doc.pos < doc.srcLen && int32(doc.src[doc.pos]) == 125:
+                    doc.pos = doc.pos + 1
+                    sp = sp - 1
+                    if sp == 0:
+                        return root
+                    continue
+                if stkKind[sp - 1] == 4 && doc.pos < doc.srcLen && int32(doc.src[doc.pos]) == 93:
+                    doc.pos = doc.pos + 1
+                    sp = sp - 1
+                    if sp == 0:
+                        return root
+                    continue
+            if stkKind[sp - 1] == 5:
+                mbjSkipWs(doc)
+                if !mbjParseStringSpan(doc, pendKOff, pendKLen):
+                    return -1
+                mbjSkipWs(doc)
+                if doc.pos >= doc.srcLen || int32(doc.src[doc.pos]) != 58:
+                    doc.err = 6
+                    return -1
+                doc.pos = doc.pos + 1
+                hasKey = true
+        mbjSkipWs(doc)
+        if doc.pos >= doc.srcLen:
+            doc.err = 5
+            return -1
+        let c: int32 = int32(doc.src[doc.pos])
+        var nodeIdx: int32 = -1
+        var pushKind: int32
+        if c == 123:
+            nodeIdx = mbjAllocNode(doc, 5)
+            doc.pos = doc.pos + 1
+            pushKind = 5
+        elif c == 91:
+            nodeIdx = mbjAllocNode(doc, 4)
+            doc.pos = doc.pos + 1
+            pushKind = 4
+        elif c == 34:
+            var sOff: int32
+            var sLen: int32
+            if !mbjParseStringSpan(doc, sOff, sLen):
+                return -1
+            nodeIdx = mbjAllocNode(doc, 3)
+            if nodeIdx >= 0:
+                doc.nodes[nodeIdx].strOff = sOff
+                doc.nodes[nodeIdx].strLen = sLen
+        elif c == 116:
+            doc.pos = doc.pos + 4
+            nodeIdx = mbjAllocNode(doc, 1)
+            if nodeIdx >= 0:
+                doc.nodes[nodeIdx].intVal = int64(1)
+        elif c == 102:
+            doc.pos = doc.pos + 5
+            nodeIdx = mbjAllocNode(doc, 1)
+        elif c == 110:
+            doc.pos = doc.pos + 4
+            nodeIdx = mbjAllocNode(doc, 0)
+        else:
+            var neg: bool
+            if c == 45:
+                neg = true
+                doc.pos = doc.pos + 1
+            var v: int64
+            while doc.pos < doc.srcLen:
+                let d: int32 = int32(doc.src[doc.pos])
+                if d < 48 || d > 57:
+                    break
+                v = v * int64(10) + int64(d - 48)
+                doc.pos = doc.pos + 1
+            if neg:
+                v = int64(0) - v
+            nodeIdx = mbjAllocNode(doc, 2)
+            if nodeIdx >= 0:
+                doc.nodes[nodeIdx].intVal = v
+        if nodeIdx < 0:
+            return -1
+        if sp == 0:
+            root = nodeIdx
+        else:
+            let pNode: int32 = stkNode[sp - 1]
+            let prev: int32 = stkPrev[sp - 1]
+            if hasKey:
+                doc.nodes[nodeIdx].keyOff = pendKOff
+                doc.nodes[nodeIdx].keyLen = pendKLen
+                hasKey = false
+            if prev < 0:
+                doc.nodes[pNode].firstChild = nodeIdx
+            else:
+                doc.nodes[prev].nextSibling = nodeIdx
+            stkPrev[sp - 1] = nodeIdx
+        if pushKind != 0:
+            if sp >= 32:
+                doc.err = 4
+                return -1
+            stkNode[sp] = nodeIdx
+            stkPrev[sp] = -1
+            stkKind[sp] = pushKind
+            sp = sp + 1
+        elif sp == 0:
+            return root
+    return root
+
+fn mbjSerializeNode(doc: var JsonDoc, rootIdx: int32, out: var uint8[4096], outPos: var int32) =
+    if rootIdx < 0:
+        return
+    var stkCur: int32[32]
+    var stkClose: int32[32]
+    var stkIsObj: bool[32]
+    var stkFirst: bool[32]
+    var sp: int32 = 1
+    stkCur[0] = rootIdx
+    stkClose[0] = 0
+    stkIsObj[0] = false
+    stkFirst[0] = true
+    while sp > 0:
+        let cur: int32 = stkCur[sp - 1]
+        if cur < 0:
+            let cl: int32 = stkClose[sp - 1]
+            if cl != 0:
+                mbjEmitByte(out, outPos, cl)
+            sp = sp - 1
+            continue
+        if stkClose[sp - 1] == 0:
+            stkCur[sp - 1] = -1
+        else:
+            stkCur[sp - 1] = doc.nodes[cur].nextSibling
+        if !stkFirst[sp - 1]:
+            mbjEmitByte(out, outPos, 44)
+        else:
+            stkFirst[sp - 1] = false
+        if stkIsObj[sp - 1]:
+            mbjEmitByte(out, outPos, 34)
+            let kOff: int32 = doc.nodes[cur].keyOff
+            let kLen: int32 = doc.nodes[cur].keyLen
+            for i in 0..<kLen:
+                mbjEmitByte(out, outPos, int32(doc.src[kOff + i]))
+            mbjEmitByte(out, outPos, 34)
+            mbjEmitByte(out, outPos, 58)
+        let nd: JsonNode = doc.nodes[cur]
+        if nd.kind == 0:
+            mbjEmitLit(out, outPos, 110, 117, 108, 108)
+        elif nd.kind == 1:
+            if nd.intVal != int64(0):
+                mbjEmitLit(out, outPos, 116, 114, 117, 101)
+            else:
+                mbjEmitLit(out, outPos, 102, 97, 108, 115)
+                mbjEmitByte(out, outPos, 101)
+        elif nd.kind == 2:
+            mbjEmitInt(out, outPos, nd.intVal)
+        elif nd.kind == 3:
+            mbjEmitByte(out, outPos, 34)
+            for i in 0..<nd.strLen:
+                mbjEmitByte(out, outPos, int32(doc.src[nd.strOff + i]))
+            mbjEmitByte(out, outPos, 34)
+        elif nd.kind == 4:
+            mbjEmitByte(out, outPos, 91)
+            if sp < 32:
+                stkCur[sp] = nd.firstChild
+                stkClose[sp] = 93
+                stkIsObj[sp] = false
+                stkFirst[sp] = true
+                sp = sp + 1
+        elif nd.kind == 5:
+            mbjEmitByte(out, outPos, 123)
+            if sp < 32:
+                stkCur[sp] = nd.firstChild
+                stkClose[sp] = 125
+                stkIsObj[sp] = true
+                stkFirst[sp] = true
+                sp = sp + 1
+
+fn mbjHashDoc(doc: var JsonDoc, out: var uint8[4096], outLen: int32): uint64 =
+    var h: uint64 = uint64(14695981039346656037)
+    for i in 0..<outLen:
+        h = (h ^ uint64(out[i])) * uint64(1099511628211)
+    for i in 0..<doc.nodeCount:
+        h = (h ^ uint64(doc.nodes[i].kind) ^ uint64(doc.nodes[i].intVal)) * uint64(1099511628211)
+    return h ^ (uint64(doc.nodeCount) << uint64(40))
+
+fn main(): int32 =
+    var doc1: JsonDoc
+    var doc2: JsonDoc
+    var ser: uint8[4096]
+    let iters: int32 = 2000
+    var chk: uint64
+    let t0: int64 = mbjMonoNs()
+    for it in 0..<iters:
+        doc1.nodeCount = 0
+        doc1.pos = 0
+        doc1.err = 0
+        doc1.srcLen = mbjBuildInput(doc1, uint32(0x13579BDF) + uint32(it * 7919))
+        let root1: int32 = mbjParseValue(doc1)
+        var serLen: int32
+        mbjSerializeNode(doc1, root1, ser, serLen)
+        doc2.nodeCount = 0
+        doc2.pos = 0
+        doc2.err = 0
+        doc2.srcLen = serLen
+        for j in 0..<serLen:
+            doc2.src[j] = ser[j]
+        let _root2: int32 = mbjParseValue(doc2)
+        chk = chk ^ mbjHashDoc(doc2, ser, serLen)
+    let dt: uint64 = uint64(mbjMonoNs() - t0)
+    mbjWriteMetric(67, 72, 75, chk)
+    mbjWriteMetric(78, 83, 95, dt)
+    return 0

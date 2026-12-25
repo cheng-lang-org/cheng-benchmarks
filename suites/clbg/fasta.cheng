@@ -1,0 +1,166 @@
+# CLBG fasta + revcomp (N=2,500,000).
+
+@importc("write")
+fn nlbWriteFd(fd: int32, buf: var uint8[64], n: int64): int64
+@importc("clock_gettime")
+fn nlbClockGettime(clkId: int32, ts: var int64[2]): int32
+
+var fastaBuf: uint8[2500000]
+
+fn nlbMonoNs(): int64 =
+    var ts: int64[2]
+    let _rc: int32 = nlbClockGettime(6, ts)
+    return ts[0] * int64(1000000000) + ts[1]
+
+fn nlbAppendByte(buf: var uint8[64], pos: var int32, b: int32) =
+    if pos < 64:
+        buf[pos] = uint8(b & 255)
+        pos = pos + 1
+
+fn nlbAppendU64(buf: var uint8[64], pos: var int32, v: uint64) =
+    var digits: uint8[24]
+    var n: int32
+    var cur: uint64 = v
+    if cur == uint64(0):
+        nlbAppendByte(buf, pos, 48)
+        return
+    while cur > uint64(0) && n < 24:
+        let q: uint64 = cur / uint64(10)
+        let r: uint64 = cur - q * uint64(10)
+        digits[n] = uint8(48 + int32(r))
+        n = n + 1
+        cur = q
+    var i: int32 = n - 1
+    while i >= 0:
+        nlbAppendByte(buf, pos, int32(digits[i]))
+        i = i - 1
+
+fn nlbWriteMetric(c0: int32, c1: int32, c2: int32, val: uint64) =
+    var out: uint8[64]
+    var pos: int32
+    nlbAppendByte(out, pos, c0)
+    nlbAppendByte(out, pos, c1)
+    nlbAppendByte(out, pos, c2)
+    nlbAppendByte(out, pos, 61)
+    nlbAppendU64(out, pos, val)
+    nlbAppendByte(out, pos, 10)
+    let _w: int64 = nlbWriteFd(1, out, int64(pos))
+
+fn clbg_fasta_fill_random(startPos: int32, count: int32, seed: var int32, chars: var uint8[16], probs: var float64[16], tblLen: int32) =
+    let im: int32 = 139968
+    let ia: int32 = 3877
+    let ic: int32 = 29573
+    let invIm: float64 = 1.0 / 139968.0
+    var s: int32 = seed
+    var i: int32
+    while i < count:
+        s = (s * ia + ic) % im
+        let r: float64 = float64(s) * invIm
+        var j: int32
+        while j < tblLen - 1:
+            if r < probs[j]:
+                break
+            j = j + 1
+        fastaBuf[startPos + i] = chars[j]
+        i = i + 1
+    seed = s
+
+fn clbg_fasta_fill_alu(n1: int32) =
+    let aluStr: str = "GGCCGGGCGCGGTGGCTCACGCCTGTAATCCCAGCACTTTGGGAGGCCGAGGCGGGCGGATCACCTGAGGTCAGGAGTTCGAGACCAGCCTGGCCAACATGGTGAAACCCCGTCTCTACTAAAAATACAAAAATTAGCCGGGCGTGGTGGCGCGCGCCTGTAATCCCAGCTACTCGGGAGGCTGAGGCAGGAGAATCGCTTGAACCCGGGAGGCGGAGGTTGCAGTGAGCCGAGATCGCGCCACTGCACTCCAGCCTGGGCGACAGAGCGAGACTCCGTCTCAAAAA"
+    let aluLen: int32 = 287
+    var ai: int32
+    var i: int32
+    while i < n1:
+        fastaBuf[i] = uint8(aluStr[ai])
+        ai = ai + 1
+        if ai >= aluLen:
+            ai = 0
+        i = i + 1
+
+fn clbg_fasta_run(): uint64 =
+    let n1: int32 = 500000
+    clbg_fasta_fill_alu(n1)
+    var pos: int32 = n1
+
+    var iubChars: uint8[16]
+    var iubProbs: float64[16]
+    iubChars[0] = uint8(97); iubProbs[0] = 0.27
+    iubChars[1] = uint8(99); iubProbs[1] = 0.39
+    iubChars[2] = uint8(103); iubProbs[2] = 0.51
+    iubChars[3] = uint8(116); iubProbs[3] = 0.78
+    iubChars[4] = uint8(66); iubProbs[4] = 0.80
+    iubChars[5] = uint8(68); iubProbs[5] = 0.82
+    iubChars[6] = uint8(72); iubProbs[6] = 0.84
+    iubChars[7] = uint8(75); iubProbs[7] = 0.86
+    iubChars[8] = uint8(77); iubProbs[8] = 0.88
+    iubChars[9] = uint8(78); iubProbs[9] = 0.90
+    iubChars[10] = uint8(82); iubProbs[10] = 0.92
+    iubChars[11] = uint8(83); iubProbs[11] = 0.94
+    iubChars[12] = uint8(86); iubProbs[12] = 0.96
+    iubChars[13] = uint8(87); iubProbs[13] = 0.98
+    iubChars[14] = uint8(89); iubProbs[14] = 1.00
+
+    var hsChars: uint8[16]
+    var hsProbs: float64[16]
+    hsChars[0] = uint8(97); hsProbs[0] = 0.3029549426680
+    hsChars[1] = uint8(99); hsProbs[1] = 0.5009432431601
+    hsChars[2] = uint8(103); hsProbs[2] = 0.6984905497992
+    hsChars[3] = uint8(116); hsProbs[3] = 1.0000000000000
+
+    var seed: int32 = 42
+    let n2: int32 = 1000000
+    clbg_fasta_fill_random(pos, n2, seed, iubChars, iubProbs, 15)
+    pos = pos + n2
+    let n3: int32 = 1000000
+    clbg_fasta_fill_random(pos, n3, seed, hsChars, hsProbs, 4)
+    pos = pos + n3
+
+    var comp: uint8[256]
+    var ci: int32
+    while ci < 256:
+        comp[ci] = uint8(ci)
+        ci = ci + 1
+    comp[65] = uint8(84); comp[97] = uint8(84)
+    comp[84] = uint8(65); comp[116] = uint8(65)
+    comp[85] = uint8(65); comp[117] = uint8(65)
+    comp[67] = uint8(71); comp[99] = uint8(71)
+    comp[71] = uint8(67); comp[103] = uint8(67)
+    comp[77] = uint8(75); comp[109] = uint8(75)
+    comp[75] = uint8(77); comp[107] = uint8(77)
+    comp[82] = uint8(89); comp[114] = uint8(89)
+    comp[89] = uint8(82); comp[121] = uint8(82)
+    comp[87] = uint8(87); comp[119] = uint8(87)
+    comp[83] = uint8(83); comp[115] = uint8(83)
+    comp[86] = uint8(66); comp[118] = uint8(66)
+    comp[66] = uint8(86); comp[98] = uint8(86)
+    comp[72] = uint8(68); comp[104] = uint8(68)
+    comp[68] = uint8(72); comp[100] = uint8(72)
+    comp[78] = uint8(78); comp[110] = uint8(78)
+
+    var lo: int32
+    var hi: int32 = pos - 1
+    while lo < hi:
+        let ca: uint8 = comp[int32(fastaBuf[lo])]
+        let cb: uint8 = comp[int32(fastaBuf[hi])]
+        fastaBuf[lo] = cb
+        fastaBuf[hi] = ca
+        lo = lo + 1
+        hi = hi - 1
+    if lo == hi:
+        fastaBuf[lo] = comp[int32(fastaBuf[lo])]
+
+    var h: uint64 = uint64(0xCBF29CE484222325)
+    let prime: uint64 = uint64(0x100000001B3)
+    var hi2: int32
+    while hi2 < pos:
+        h = (h ^ uint64(fastaBuf[hi2])) * prime
+        hi2 = hi2 + 1
+    return h
+
+fn main(): int32 =
+    let t0: int64 = nlbMonoNs()
+    let chk: uint64 = clbg_fasta_run()
+    let dt: uint64 = uint64(nlbMonoNs() - t0)
+    nlbWriteMetric(67, 72, 75, chk)
+    nlbWriteMetric(78, 83, 95, dt)
+    return 0
