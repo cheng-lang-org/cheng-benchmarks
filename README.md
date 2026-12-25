@@ -6,11 +6,12 @@ Public, reproducible benchmark sources and raw reference data backing [cheng-lan
 
 ## Openness Note
 
-The main Cheng compiler repository is currently **private**, so we do **not** label the compiler as fully open source. What **is** public today under [github.com/cheng-lang-org](https://github.com/cheng-lang-org):
+The Cheng compiler and all active production libraries are currently maintained inside the **private** `cheng-lang` monorepo, so we do **not** label the compiler or runtime libraries as open source. What **is** actively public today under [github.com/cheng-lang-org](https://github.com/cheng-lang-org):
 
-- All **81 benchmark source files** (27 workloads × C / Rust / Cheng) + WASM32 kernels in this repository (`cheng-benchmarks`)
-- Four production infrastructure repos: [`cheng-libp2p`](https://github.com/cheng-lang-org/cheng-libp2p), [`cheng-quic`](https://github.com/cheng-lang-org/cheng-quic), [`cheng-pebble`](https://github.com/cheng-lang-org/cheng-pebble), [`cheng-fusion`](https://github.com/cheng-lang-org/cheng-fusion)
+- All **81 benchmark source files** (27 workloads × C / Rust / Cheng) + WASM32 kernels, zero-Python runner, and Discussions in this repository (`cheng-benchmarks`)
 - Zero-install WASM32 browser demos: [cheng-lang.org/browser/](https://cheng-lang.org/browser/) and [cheng-lang.org/code/](https://cheng-lang.org/code/)
+
+*(Earlier standalone repositories under the org are historical snapshots, not the active libraries.)*
 
 ## Suite Inventory (81 Source Files + WASM32)
 

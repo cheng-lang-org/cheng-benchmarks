@@ -4,11 +4,12 @@
 
 ## 透明声明
 
-Cheng 编译器主仓当前保持**私有**，因此我们不将编译器宣传为“全仓开源”。目前可在 [github.com/cheng-lang-org](https://github.com/cheng-lang-org) 公开查验的内容包括：
+Cheng 编译器与全部在用生产库当前均维护在**私有** `cheng-lang` 主仓内，因此我们不将其宣传为“全仓开源”。目前可在 [github.com/cheng-lang-org](https://github.com/cheng-lang-org) 公开查验的现役内容包括：
 
-- 本仓库 `cheng-benchmarks`：全部 **27 项 × 3 语言 = 81 份基准源码**、WASM32 测试核、零 Python 复现脚本与 `Bake v46f (2026-12-25)` 原始 JSON；
-- 四个生产基础设施仓库：`cheng-libp2p`、`cheng-quic`、`cheng-pebble`、`cheng-fusion`；
+- 本仓库 `cheng-benchmarks`：全部 **27 项 × 3 语言 = 81 份基准源码**、WASM32 测试核、零 Python 复现脚本、`Bake v46f (2026-12-25)` 原始 JSON 及 Issues / Discussions；
 - 零安装在线演示：[cheng-lang.org/browser/](https://cheng-lang.org/browser/) 与 [cheng-lang.org/code/](https://cheng-lang.org/code/)。
+
+（注：组织下其他早期独立仓库仅作历史快照，并非当前在用库。）
 
 ## Bake v46f 核心数据与公开落后项（`2026-12-25`，commit `71ff5850d`，driver `a57813150587`）
 

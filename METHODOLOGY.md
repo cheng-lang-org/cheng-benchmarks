@@ -4,8 +4,8 @@ This repository exists to make every source file, compiler flag, checksum, and r
 
 ## Transparency Boundary
 
-- The main Cheng compiler repository is currently **private**.
-- Publicly inspectable repositories under [github.com/cheng-lang-org](https://github.com/cheng-lang-org): `cheng-libp2p`, `cheng-quic`, `cheng-pebble`, `cheng-fusion`, and this repository (`cheng-benchmarks`).
+- The Cheng compiler and all active production libraries are currently maintained inside the **private** `cheng-lang` monorepo.
+- The active public repository under [github.com/cheng-lang-org](https://github.com/cheng-lang-org) is this repository (`cheng-benchmarks`), including Issues and Discussions. Earlier standalone repos under the org are historical snapshots and are not active libraries.
 - Zero-install browser demos: [cheng-lang.org/browser/](https://cheng-lang.org/browser/) and [cheng-lang.org/code/](https://cheng-lang.org/code/).
 
 ## Reference Snapshot (`results/bake_v46f_2026-12-25.json`)
